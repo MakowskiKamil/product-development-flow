@@ -13,7 +13,7 @@
 - Before a merge: no local merge check while the common playbook names CI checks; the CI gate replaces it. Under `CI: none`, or when the owner authorizes it for one named PR: the merge-check test command from the common playbook, on the head commit.
 
 ### Merge
-- Only when your merge rule says you merge (`self`, or `owner` after `go`), with every check green on the head commit: `gh pr merge <n> --merge --match-head-commit <sha>`.
+- Only when your merge rule says you merge (`self`, or `owner` after `go`), with the CI gate green on the head commit (under `CI: none`, or when the owner authorized it for this PR through your parent: the local merge check): `gh pr merge <n> --merge --match-head-commit <sha>`.
 - After the merge: check the push run on `main` once with `gh run list --branch main --limit 3`; a red run goes to your parent as `[BLOCKED]`, never left. Move the issue to Done and check its project's status in the same step.
 - For an issue whose QA follows, say in the `[DONE]` that reports the merge that QA can start.
 

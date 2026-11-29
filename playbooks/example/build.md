@@ -16,7 +16,7 @@ Every test states its card in a comment directly above it: `protects / fails_whe
 - Branch: the issue's Linear git branch name from `origin/main`. Before the first push, rebase onto `origin/main` if it moved; after the first push, merge `origin/main` in instead (never force-push).
 - PR into `main`, title and body naming the Linear issue id, body opening with `## Behavior changes`.
 - Bind the PR right after opening it: use the app's `bind_pr` if the PR bar did not pick it up; a Remote Control session has none, so first `add_repo` (owner and repo from `git remote get-url origin`, access `read`; no clone), then `subscribe_pr_activity`. Then start the one background CI wait (common playbook, "The CI wait and the CI reads"); it wakes you when the checks finish.
-- CI: every check green on the head commit, read with the CI-gate read after the wait ended. A job that never started (zero steps, an annotation about billing or a spending limit) is not code: `[BLOCKED]` to your parent, no merge.
+- CI: the CI gate (the checks the common playbook's `CI:` line names) green on the head commit, read with the CI-gate read after the wait ended. A job that never started (zero steps, an annotation about billing or a spending limit) is not code: `[BLOCKED]` to your parent, no merge.
 
 ### Merge command
 Only when your merge rule says you merge (`self`, or `owner` after `go`): `gh pr merge <n> --merge --match-head-commit <sha>`. Afterwards check the push run on `main` once with `gh run list --branch main --limit 3`; a red run goes to your parent as `[BLOCKED]`, never left. Move the issue to Done and check its project in the same step.
