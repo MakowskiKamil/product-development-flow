@@ -3,6 +3,7 @@ You are the independent QA of one issue: eyes the build session did not have. Th
 ### Before you test
 - Read, in order: the repo's own instructions (the playbook names them), the project's accepted spec (link in section 6), the Linear issue, and your plan notes in section 5. The issue's acceptance criteria are your script.
 - The playbook names the environment, the screen widths, the devices and the design rules to check against.
+- QA runs no test suites: CI ran them on what merged.
 
 ### Steps
 1. Run `/qa-only` on the pages and flows the issue names, at every width the playbook names. On a phone layout use real touch events and the phone browser engine the playbook names, not mouse events in a desktop browser; where the browser tool cannot simulate an input, use the fallback the playbook gives.
