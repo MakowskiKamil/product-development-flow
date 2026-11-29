@@ -13,9 +13,55 @@ This repo's workflow: GitHub pull requests into `main`, specs and issues in Line
 
 ### Merging
 - `merge: "self"` in your plan entry is the owner's approval of that PR given in advance. `merge: "owner"` means you merge only after `go`.
-- Merge-check test command (the merge rule's "test command"): the test command `CLAUDE.md` or `README.md` names, exit 0, in a clean checkout of the PR head commit. A passing count with a non-zero exit is red.
-- CI: every check GitHub reports on the PR green on the head commit. CI success never wakes you on its own; failures do. Start **one** background `gh pr checks <n> --watch` (with `run_in_background`): it ends, and wakes you, the moment the checks finish. Don't check CI yourself in a loop, and never start a second wait on the same PR.
+- Two terms. The **CI gate** is the CI checks named on the `CI:` line below, read on the PR head. The **local merge check** is the merge-check test command below, run in a clean checkout of the PR head commit. Where checks are named, green CI on the pinned head commit replaces the local merge check.
+- CI: every check GitHub reports on the PR. A repo whose CI skips jobs by design lists its required checks here by name instead (only checks that run on every PR). A repo without CI writes `CI: none` here and keeps the local merge check. A repo whose CI starts some jobs only after others finish (`needs:`) or runs several workflows also names its required checks, and so does a repo with any other check source (a bot or app status) or a workflow that can queue (`concurrency:`): a check GitHub has not created yet is not reported, so "every check reported" could read green on a fast check alone.
+- Merge-check test command (the merge rule's "test command"; it runs only where the merge rule says, under `CI: none` or when the owner authorizes it for one named PR): the test command `CLAUDE.md` or `README.md` names, exit 0, in a clean checkout of the PR head commit. A passing count with a non-zero exit is red.
+- The gate's three outcomes (green, red, anything else) and the `[BLOCKED]` line are in your role brief (build: "CI gate"; review: "Merge rule"). The commands for them are below.
 - Merge command: `gh pr merge <n> --merge --match-head-commit <sha>`. Never force-push, never push to `main`.
+
+### The CI wait and the CI reads
+- CI success never wakes you on its own; failures do. One CI wait at a time: start **one** background wait after you open the PR, and a new one only after the earlier one ended, for a new head or a re-run on the same head. Don't check CI yourself in a loop.
+- The wait is a poll loop: `gh pr checks <n>` every 60 seconds, at most 60 polls, going on while the checks are pending (exit 8) and, in the first two polls, while GitHub reports no checks yet. Save it once in your job's tmp dir as `$CLAUDE_JOB_DIR/tmp/ci-wait.sh` and start it with `bash $CLAUDE_JOB_DIR/tmp/ci-wait.sh <n>` (with `run_in_background`). Worktree guards refuse an inline loop, and a timeout signal does not stop `gh`, so it is a script, not a wrapper. It prints `wait ended rc=<code>`; that code is not the gate.
+
+  ```bash
+  #!/bin/bash
+  # ci-wait.sh <pr> [polls]: waits until the PR's checks finish, one poll every 60 s,
+  # at most <polls> (default 60). Prints "wait ended rc=<code>"; the code is not the gate.
+  pr="$1"
+  polls="${2:-60}"
+  for i in $(seq 1 "$polls"); do
+    # sleep first: right after a push or a re-run GitHub still shows the old checks
+    sleep 60
+    out=$(gh pr checks "$pr" 2>&1)
+    rc=$?
+    again=no
+    # exit 8: checks still pending
+    if [ "$rc" -eq 8 ]; then again=yes; fi
+    # GitHub may not have registered the new checks yet
+    if [ "$i" -le 2 ] && printf '%s\n' "$out" | grep -q 'no checks reported'; then again=yes; fi
+    if [ "$again" = no ]; then break; fi
+  done
+  echo "wait ended rc=$rc"
+  ```
+
+- The CI-gate read, after the wait ended: the head SHA, then one line per check, `<name>=<state> <link>`. The head SHA must equal the SHA you pin. Only the `head` line and no check line: no check reported, never green. A read that fails: retry it once.
+
+  ```bash
+  gh pr view <n> --json headRefOid,statusCheckRollup --jq '"head \(.headRefOid)", (.statusCheckRollup[] | if .__typename == "CheckRun" then "\(.name)=\(if .status == "COMPLETED" then .conclusion else .status end) \(.detailsUrl)" else "\(.context)=\(.state) \(.targetUrl)" end)'
+  ```
+
+- The run read, for a FAILURE: the check's link is `…/actions/runs/<run-id>/job/<job-id>`. It prints the run's `attempt` (1 means never re-run) and each job with its step count (`steps=0`: the job never started).
+
+  ```bash
+  gh run view <run-id> --json attempt,jobs --jq '"attempt \(.attempt)", (.jobs[] | "\(.databaseId) \(.name) \(.conclusion) steps=\(.steps | length)")'
+  ```
+
+- The re-run, only after your parent agreed and only while `attempt` is 1: `gh run rerun <run-id> --failed`, then a new wait.
+- The reconcile read, after a merge command failed: `gh pr view <n> --json state,mergeCommit,headRefOid` (`MERGED` with a merge commit: report it; another `headRefOid` than the one you pinned: the head moved).
+
+### Local tests
+- The targeted tests: the single-file form of the test command `CLAUDE.md` or `README.md` names; where they name none, the `Test command:` line in this section (the maintainer adds it; this folder's README, "What to change").
+- Local browser tests run with 2 workers: with Playwright, `--workers=2` on the command (`npx playwright test <file> --workers=2`). No change to the repo's own config.
 
 ### Servers and parallel sessions
 - Other sessions run at the same time. A server you start for QA runs on the port your plan notes name (`Port <n>.`), never on the repo's default port, which another session may hold; check that the port is yours (`lsof -nP -iTCP:<port> -sTCP:LISTEN`) before trusting a response. No port in your notes: ask your parent for one.

@@ -38,12 +38,20 @@ A single session overrides its defaults with `flow spawn … --model <key or cla
 
 | File | Goes into the card of | What it says |
 | -- | -- | -- |
-| `common.md` | every role | Read first, worktree setup per role, merging and the CI wait, parallel servers, out-of-scope findings, what is never yours. |
+| `common.md` | every role | Read first, worktree setup per role, merging, the CI wait and the CI reads, local tests and 2 browser workers, parallel servers, out-of-scope findings, what is never yours. |
 | `initiative.md` | the initiative session | How initiatives and projects are named and share `main`. |
 | `project.md` | each project session | The owner-steps issue, what goes into plan notes, models, merge and release. |
 | `hygiene.md` | the hygiene session | Where observations land, plan notes, merge and release for small fixes. |
-| `build.md` | build sessions | Linear status, Definition of Done, branch and PR, the merge command. |
-| `review.md` | review sessions | Checking out the PR head detached, what to review, tests, merge, what goes to the owner. |
+| `build.md` | build sessions | Linear status, Definition of Done and which tests to run, branch and PR, the merge command. |
+| `review.md` | review sessions | Checking out the PR head detached, what to review, reading CI, targeted tests, merge, what goes to the owner. |
 | `qa.md` | QA sessions | Where and how to test, findings, browser rules. |
 
-What to change: anything that is not true for your repo. The test command, CI checks and install steps come from your repo's `CLAUDE.md` or `README.md`, so the md files never name them; if your repo has neither, add one line with the test command to `common.md`. Names of real repos, people or workspaces belong in your private copy only, never in this template.
+## What to change
+
+Anything that is not true for your repo. Go through this list in your private copy:
+
+1. **The test command.** It comes from your repo's `CLAUDE.md` or `README.md`, so the md files never name it. Sessions run single test files locally and the full suite in CI, so they need both forms. If your repo names neither, add one line to `common.md` under "Local tests", e.g. `Test command: <full command>; one file: <command> <file>`.
+2. **The CI checks.** The `CI:` line in `common.md` says every check GitHub reports on the PR. If your CI skips jobs by design (path filters, jobs that run only on `main`), starts jobs only after others finish (`needs:`), runs several workflows, has another check source (a bot or app status) or a workflow that can queue (`concurrency:`), list the required checks there by name instead, only checks that run on every PR, each as `gh pr checks` prints it (a matrix job with its suffix, e.g. `test (22)`). A repo without CI writes `CI: none`: sessions then keep the local merge check before each merge.
+3. **Browser tests.** `common.md` passes `--workers=2` for Playwright. Another runner: write its way to run 2 workers there instead. Change only the command, never the repo's config.
+4. **Install steps.** They come from `CLAUDE.md` or `README.md`; add a line to `common.md`'s setup only if your repo names none.
+5. **Private names.** Names of real repos, people or workspaces belong in your private copy only, never in this template.
