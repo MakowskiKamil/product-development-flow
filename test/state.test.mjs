@@ -5,8 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { FlowError } from "../lib/fail.mjs";
-import { LOCK_STALE_MS, LOCK_WAIT_MS, acquireLock, initState, transact } from "../lib/state.mjs";
-import { removeTempDir, setup } from "./helpers.mjs";
+import { LOCK_STALE_MS, LOCK_WAIT_MS, acquireLock, git, initState, transact } from "../lib/state.mjs";
+import { gitIn, removeTempDir, setup } from "./helpers.mjs";
 
 function tempDir(t) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "flow-lock-")));
@@ -177,4 +177,31 @@ test("two concurrent spawns are serialized into two commits", async (t) => {
   // gstack-timing-ok: an ordering check, not a bound: under the lock the second claude run cannot start before the first ends
   assert.ok(second.startMs >= first.endMs, `claude runs overlapped: ${first.endMs} > ${second.startMs}`);
   assert.equal(ctx.untracked(), "");
+});
+
+// protects: git()'s timeoutMs is honoured (the keeper's slow git worktree remove is not held to 30 s; a short value kills at that value), and the default stays 30 s for every other caller
+// fails_when: the option is ignored, so a hung git runs to the 30 s default
+// no_claim: how long a real git worktree remove takes under load
+test("git honours timeoutMs", (t) => {
+  const dir = tempDir(t);
+  const slow = path.join(dir, "slow-git");
+  fs.writeFileSync(slow, "#!/bin/sh\nsleep 10\n", { mode: 0o755 });
+  const before = process.env.FLOW_GIT;
+  process.env.FLOW_GIT = slow;
+  t.after(() => (before === undefined ? delete process.env.FLOW_GIT : (process.env.FLOW_GIT = before)));
+  const started = Date.now();
+  assert.equal(git(dir, ["status"], { allowFail: true, timeoutMs: 300 }), null);
+  assert.ok(Date.now() - started < 8_000, `killed after ${Date.now() - started} ms, not at 300 ms`);
+});
+
+// protects: git()'s maxBuffer lets a caller read more than Node's default 1 MiB of output (the keeper's status of a worktree whose .gitignore is gone), while the default stays 1 MiB
+// fails_when: the option is ignored, so a long git output fails the read
+// no_claim: the size of a real node_modules listing
+test("git reads more than 1 MiB with maxBuffer", (t) => {
+  const dir = tempDir(t);
+  gitIn(dir, ["init", "-q"]);
+  fs.writeFileSync(path.join(dir, "big.txt"), "x".repeat(2 * 1024 * 1024));
+  const blob = gitIn(dir, ["hash-object", "-w", "big.txt"]).trim();
+  assert.equal(git(dir, ["cat-file", "-p", blob], { allowFail: true }), null, "the default 1 MiB refuses it");
+  assert.equal(git(dir, ["cat-file", "-p", blob], { maxBuffer: 4 * 1024 * 1024 }).length, 2 * 1024 * 1024);
 });

@@ -225,7 +225,7 @@ test("keeper run acts on each case; a second run is quiet about orphans", (t) =>
     assert.ok(w.worktreeExists(slug));
   }
   assert.equal(w.recordOf("missing").cleanedAt, FIXED_NOW);
-  assertLine(lines, /missing: worktree missing \(.*\); claude rm a0000009; cleanedAt set$/);
+  assertLine(lines, /missing: worktree missing \(.*\); claude rm a0000009 in \d+ s; cleanedAt set$/);
   assert.ok(!fs.existsSync(path.join(w.claudeHome, "jobs", s.missing.id)), "the job of a missing worktree is removed");
   // still running after its stop: cleanup waits
   assertLine(lines, /gone4090: archived, its process still runs; cleanup next run$/);
@@ -262,7 +262,7 @@ test("keeper deletes worktree-<slug> and the merged lane branch after a branch s
 
   const result = w.keeper();
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assertLine(logLines(result.stdout), /lane: claude rm c0000001; deleted branch worktree-lane; deleted branch dev\/x-1-lane; cleanedAt set$/);
+  assertLine(logLines(result.stdout), /lane: claude rm c0000001 in \d+ s; deleted branch worktree-lane; deleted branch dev\/x-1-lane; cleanedAt set$/);
   assert.ok(!w.worktreeExists("lane"));
   assert.ok(!w.branchExists("worktree-lane"));
   assert.ok(!w.branchExists("dev/x-1-lane"));
@@ -284,7 +284,7 @@ test("keeper keeps a squash-merged lane branch and logs it", (t) => {
 
   const result = w.keeper();
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assertLine(logLines(result.stdout), /squash: claude rm c0000002; deleted branch worktree-squash; branch dev\/x-2-squash not merged into origin\/main; left; cleanedAt set$/);
+  assertLine(logLines(result.stdout), /squash: claude rm c0000002 in \d+ s; deleted branch worktree-squash; branch dev\/x-2-squash not merged into origin\/main; left; cleanedAt set$/);
   assert.ok(w.branchExists("dev/x-2-squash"));
   assert.ok(!w.branchExists("worktree-squash"));
   assert.equal(w.recordOf("squash").cleanedAt, FIXED_NOW);
@@ -326,9 +326,9 @@ test("keeper deletes a lane branch once the PR of a lane archived before its mer
 
   const first = w.keeper();
   assert.equal(first.status, 0, first.stdout + first.stderr);
-  assert.deepEqual(linesOf(logLines(first.stdout), "early"), [
-    "early: claude rm c1000001; deleted branch worktree-early; branch dev/x-9-early not merged into origin/main; left; cleanedAt set",
-  ]);
+  const firstLines = linesOf(logLines(first.stdout), "early");
+  assert.equal(firstLines.length, 1, firstLines.join("\n"));
+  assert.match(firstLines[0], /^early: claude rm c1000001 in \d+ s; deleted branch worktree-early; branch dev\/x-9-early not merged into origin\/main; left; cleanedAt set$/);
   assert.ok(!w.worktreeExists("early"));
   assert.ok(w.branchExists(branch));
   assert.deepEqual(w.recordOf("early").branchesLeft, [{ branch, reason: "not merged" }]);
@@ -556,16 +556,20 @@ test("keeper drops a listed base branch and never deletes it", (t) => {
   assert.deepEqual(w.recordOf("handbase").branchesLeft, []);
 });
 
-// protects: a worktree claude rm leaves behind (clean) is removed with git worktree remove
-// fails_when: cleanedAt is set while the worktree is still on disk
+// protects: a worktree claude rm leaves behind (clean) is removed with the plain git worktree remove (no --force: AC6b)
+// fails_when: cleanedAt is set while the worktree is still on disk, or --force reaches a clean worktree
 // no_claim: when real claude rm leaves a worktree
 test("keeper removes a clean worktree that claude rm left", (t) => {
   const w = world(t);
   const left = w.job({ id: "c0000003", slug: "left" });
   w.record("left", { jobId: left.id, sessionId: left.sessionId, status: "archived" });
-  const result = w.keeper([], { FAKE_CLAUDE_RM_KEEPS_WORKTREE: "1" });
+  const gitLog = gitArgvLog(w);
+  const result = w.keeper([], { FAKE_CLAUDE_RM_KEEPS_WORKTREE: "1", ...gitLog.env });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assertLine(logLines(result.stdout), /left: claude rm c0000003; removed worktree .*left; deleted branch worktree-left; cleanedAt set$/);
+  assert.equal(gitLog.removes().length, 1);
+  assert.doesNotMatch(gitLog.removes()[0], /--force/, "the git that ran had no --force");
+  assertLine(logLines(result.stdout), /left: claude rm c0000003 in \d+ s; removed worktree [^;]*left; deleted branch worktree-left; cleanedAt set$/);
+  assert.ok(!result.stdout.includes("(--force)"), result.stdout);
   assert.ok(!w.worktreeExists("left"));
 });
 
@@ -578,7 +582,7 @@ test("keeper retries cleanup when claude rm fails", (t) => {
   w.record("rmfail", { jobId: job.id, sessionId: job.sessionId, status: "archived" });
   const result = w.keeper([], { FAKE_CLAUDE_RM_FAILS: "1" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assertLine(logLines(result.stdout), /rmfail: claude rm c0000004 failed: .*; cleanup next run$/);
+  assertLine(logLines(result.stdout), /rmfail: claude rm c0000004 failed after \d+ s: Error: fake claude rm failed for another reason; cleanup next run$/);
   assert.equal(w.recordOf("rmfail").cleanedAt, null);
   assert.ok(w.worktreeExists("rmfail"));
 });
@@ -701,7 +705,7 @@ test("keeper leaves pins alone while pins.json.lock exists", (t) => {
   assert.deepEqual(w.readPins(), []);
 });
 
-// protects: a run stops starting actions once its budget is used, so it ends inside launchd's 300 s interval
+// protects: a run stops starting new steps once its budget is used (the step under way finishes; a slow claude rm can delay the next run by a few minutes, and launchd never starts two)
 // fails_when: actions run after the budget, or the budget is not logged
 // no_claim: the real duration of a run on this machine
 test("keeper stops acting when its run budget is used up", (t) => {
@@ -875,7 +879,7 @@ test("keeper never deletes the base branch", (t) => {
   const result = w.keeper();
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const lines = logLines(result.stdout);
-  assertLine(lines, /onbase: claude rm f0000002; cleanedAt set$/);
+  assertLine(lines, /onbase: claude rm f0000002 in \d+ s; cleanedAt set$/);
   assert.ok(!lines.some((line) => /branch main/.test(line)), lines.join("\n"));
   assert.ok(w.branchExists("main"));
 });
@@ -892,7 +896,7 @@ test("keeper removes the job of a record whose worktree is missing", (t) => {
   const result = w.keeper();
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const lines = logLines(result.stdout);
-  assertLine(lines, /gone: worktree missing \(.*gone\); claude rm f0000003; cleanedAt set$/);
+  assertLine(lines, /gone: worktree missing \(.*gone\); claude rm f0000003 in \d+ s; cleanedAt set$/);
   assertLine(lines, /gone-other: worktree missing \(.*gone-other\); cleanedAt set$/);
   const rms = w.calls().filter((argv) => argv[0] === "rm");
   assert.deepEqual(rms, [["rm", "f0000003"]]);
@@ -940,4 +944,493 @@ test("keeper --install and --plist refuse a session worktree checkout", (t) => {
     assert.match(lines[0], /^flow-keeper: .*\.claude\/worktrees\/pro-5-build is a session worktree/);
     assert.equal(lines.at(-1), `fix: node '${main}/keeper/flow-keeper.mjs' ${flag}   (from the main checkout ${main})`);
   }
+});
+
+// --- PRO-56: interrupted removals, claude rm timeouts --------------------------------
+
+// A lane whose claude rm was killed halfway through deleting its worktree: three tracked
+// files (and, with ignore, a .gitignore that hides build/) committed on worktree-<slug>,
+// pushed to origin as worktree-<slug> and, unless merged is false, merged into
+// origin/main (a merge commit, so several lanes can merge); then deleted from the disk. With ignore, an ignored build file stays on the disk.
+const SRC = ["src/f0.txt", "src/f1.txt", "src/f2.txt"];
+function halfDeleted(w, id, slug, { ignore = false, merged = true } = {}) {
+  const lane = w.job({ id, slug });
+  fs.mkdirSync(path.join(lane.worktreePath, "src"));
+  for (const file of SRC) fs.writeFileSync(path.join(lane.worktreePath, file), `${file}\n`);
+  if (ignore) fs.writeFileSync(path.join(lane.worktreePath, ".gitignore"), "build/\n");
+  gitIn(lane.worktreePath, ["add", "-A"]);
+  gitIn(lane.worktreePath, ["commit", "-q", "-m", slug]);
+  gitIn(lane.worktreePath, ["push", "-q", "-u", "origin", `worktree-${slug}`]);
+  if (merged) mergeOnRemote(w, `worktree-${slug}`);
+  if (ignore) {
+    fs.mkdirSync(path.join(lane.worktreePath, "build"));
+    fs.writeFileSync(path.join(lane.worktreePath, "build", "out.js"), "ignored\n");
+    fs.rmSync(path.join(lane.worktreePath, ".gitignore"));
+  }
+  for (const file of SRC) fs.rmSync(path.join(lane.worktreePath, file));
+  w.record(slug, { jobId: lane.id, sessionId: lane.sessionId, status: "archived" });
+  return lane;
+}
+
+const statusOf = (dir) => gitIn(dir, ["status", "--porcelain", "--untracked-files=all"]);
+
+// A git that logs its arguments, then runs the real one: FLOW_GIT for the keeper, so a
+// test can see which git worktree remove actually ran, not only what the log line says.
+function gitArgvLog(w) {
+  const log = path.join(w.root, "git-argv.log");
+  const wrapper = path.join(w.root, "logging-git");
+  fs.writeFileSync(wrapper, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexec /usr/bin/env git "$@"\n`, { mode: 0o755 });
+  const removes = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter((line) => / worktree remove /.test(` ${line}`)) : []);
+  return { env: { FLOW_GIT: wrapper }, removes };
+}
+const INTERRUPTED = (n) => `interrupted removal: ${n} tracked files missing, nothing unpushed`;
+const anyDuration = (lines) => lines.map((line) => line.replace(/ in \d+ s;/, " in N s;"));
+
+// protects: a worktree with only missing tracked files and nothing unpushed (a claude rm killed halfway) is finished: claude rm runs, the keeper removes the worktree claude rm kept with --force, worktree-<slug> is deleted, cleanedAt is set, and the line names the interrupted removal and the count (AC2a)
+// fails_when: the keeper stops at `uncommitted` as before, plain git worktree remove refuses the missing files, the branch stays, or the record keeps bookkeeping keys
+// no_claim: what real claude rm does with a half-deleted worktree (the fake keeps it, as `claude rm --help` says it does when not safe; the Hygiene session's live check is the proof)
+test("keeper finishes an interrupted removal with claude rm and git worktree remove --force", (t) => {
+  const w = world(t);
+  const lane = halfDeleted(w, "a5600001", "half");
+  const gitLog = gitArgvLog(w);
+  const result = w.keeper([], gitLog.env);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(gitLog.removes().length, 1);
+  assert.match(gitLog.removes()[0], / worktree remove --force /);
+  assert.deepEqual(anyDuration(linesOf(logLines(result.stdout), "half")), [
+    `half: ${INTERRUPTED(3)}; claude rm a5600001 in N s; removed worktree ${lane.worktreePath} (--force); deleted branch worktree-half; cleanedAt set`,
+  ]);
+  assert.equal(w.fakeCalls().find((call) => call.argv[0] === "rm").keptWorktree, true, "the fake kept the dirty worktree, as real claude rm does");
+  assert.ok(!w.worktreeExists("half"));
+  assert.ok(!w.branchExists("worktree-half"));
+  assert.ok(!fs.existsSync(path.join(w.claudeHome, "jobs", lane.id)));
+  const record = w.recordOf("half");
+  assert.equal(record.cleanedAt, FIXED_NOW);
+  assert.ok(!("rmTimeouts" in record) && !("cleanupBlocked" in record) && !("branchesLeft" in record), JSON.stringify(record));
+});
+
+// protects: no merged gate: an interrupted removal whose HEAD is pushed but not in origin/<base> is removed too, and its branch is left and listed exactly as the clean path does (AC2b)
+// fails_when: the keeper requires the lane to be merged (an unmerged lane stays stranded), or deletes or forgets the unmerged branch
+// no_claim: squash or rebase merges (both look unmerged, like this case)
+test("keeper finishes an interrupted removal of a pushed but unmerged lane and leaves its branch", (t) => {
+  const w = world(t);
+  const lane = halfDeleted(w, "a5600002", "unmerged", { merged: false });
+  const result = w.keeper();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(anyDuration(linesOf(logLines(result.stdout), "unmerged")), [
+    `unmerged: ${INTERRUPTED(3)}; claude rm a5600002 in N s; removed worktree ${lane.worktreePath} (--force); branch worktree-unmerged not merged into origin/main; left; cleanedAt set`,
+  ]);
+  assert.ok(!w.worktreeExists("unmerged"));
+  assert.ok(w.branchExists("worktree-unmerged"));
+  assert.equal(w.recordOf("unmerged").cleanedAt, FIXED_NOW);
+  assert.deepEqual(w.recordOf("unmerged").branchesLeft, [{ branch: "worktree-unmerged", reason: "not merged" }]);
+});
+
+// protects: a half-deleted worktree whose tracked .gitignore went too (so its ignored files show as untracked) has the .gitignore restored, then is finished like any interrupted removal (AC3)
+// fails_when: the ignored files keep it `uncommitted` forever, or the restore is skipped
+// no_claim: a .gitignore that is not tracked (then the untracked files are real and it stays)
+test("keeper restores a deleted .gitignore, then finishes the interrupted removal", (t) => {
+  const w = world(t);
+  const lane = halfDeleted(w, "a5600003", "ignored", { ignore: true });
+  assert.match(statusOf(lane.worktreePath), /^ D \.gitignore$/m);
+  assert.match(statusOf(lane.worktreePath), /^\?\? build\/out\.js$/m);
+  const result = w.keeper();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(anyDuration(linesOf(logLines(result.stdout), "ignored")), [
+    `ignored: ${INTERRUPTED(3)}; claude rm a5600003 in N s; removed worktree ${lane.worktreePath} (--force); deleted branch worktree-ignored; cleanedAt set`,
+  ]);
+  assert.ok(!w.worktreeExists("ignored"));
+  assert.equal(w.recordOf("ignored").cleanedAt, FIXED_NOW);
+});
+
+// protects: missing tracked files next to any other change (modified, added, renamed, staged, untracked; one path with a space) stay `uncommitted`, untouched, as before (AC4); the -z read parses a rename and a space without quoting
+// fails_when: a worktree with real work in it is classified as an interrupted removal and removed, or a path with a space breaks the line
+// no_claim: unmerged entries (UU, AA, DD), which count as "anything else" by the same rule
+test("keeper leaves missing files next to any other change as uncommitted", (t) => {
+  const w = world(t);
+  const cases = {
+    modified: (dir) => fs.writeFileSync(path.join(dir, "README.md"), "changed\n"),
+    added: (dir) => {
+      fs.writeFileSync(path.join(dir, "added.txt"), "new\n");
+      gitIn(dir, ["add", "added.txt"]);
+    },
+    renamed: (dir) => gitIn(dir, ["mv", "README.md", "read me.md"]),
+    staged: (dir) => {
+      fs.writeFileSync(path.join(dir, "README.md"), "staged\n");
+      gitIn(dir, ["add", "README.md"]);
+    },
+    untracked: (dir) => fs.writeFileSync(path.join(dir, "scratch.txt"), "wip\n"),
+  };
+  let n = 0;
+  for (const [slug, change] of Object.entries(cases)) {
+    n += 1;
+    change(halfDeleted(w, `a560010${n}`, slug).worktreePath);
+  }
+  const result = w.keeper();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const lines = logLines(result.stdout);
+  const missing = SRC.join(", ");
+  assert.deepEqual(linesOf(lines, "modified"), [`modified: uncommitted: README.md, ${missing}`]);
+  assert.deepEqual(linesOf(lines, "added"), [`added: uncommitted: added.txt, ${missing}`]);
+  assert.deepEqual(linesOf(lines, "renamed"), [`renamed: uncommitted: "read me.md", ${missing}`]);
+  assert.deepEqual(linesOf(lines, "staged"), [`staged: uncommitted: README.md, ${missing}`]);
+  assert.deepEqual(linesOf(lines, "untracked"), [`untracked: uncommitted: ${missing}, scratch.txt`]);
+  assert.ok(!w.calls().some((argv) => argv[0] === "rm"), "no claude rm for any of them");
+  for (const slug of Object.keys(cases)) {
+    assert.ok(w.worktreeExists(slug), slug);
+    assert.equal(w.recordOf(slug).cleanedAt, null, slug);
+  }
+});
+
+// protects: missing tracked files with an unpushed commit stay and are logged `unpushed` (AC5)
+// fails_when: a commit no remote has is deleted with the worktree
+// no_claim: commits pushed to a remote other than origin (any remote counts, as on the clean path)
+test("keeper leaves missing files with an unpushed commit as unpushed", (t) => {
+  const w = world(t);
+  const lane = halfDeleted(w, "a5600004", "local");
+  gitIn(lane.worktreePath, ["commit", "-q", "--allow-empty", "-m", "local only"]);
+  const result = w.keeper();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(linesOf(logLines(result.stdout), "local"), ["local: unpushed: 1 commits"]);
+  assert.ok(!w.calls().some((argv) => argv[0] === "rm"));
+  assert.ok(w.worktreeExists("local"));
+  assert.equal(w.recordOf("local").cleanedAt, null);
+});
+
+// protects: with no job holding the session, an interrupted removal is removed with git worktree remove --force (AC6)
+// fails_when: the keeper needs a job to finish the worktree, or plain git worktree remove refuses and it stays stranded
+// no_claim: why the job is gone (the owner's claude rm by hand, in practice)
+test("keeper finishes an interrupted removal that no job holds with --force", (t) => {
+  const w = world(t);
+  const lane = halfDeleted(w, "a5600005", "nojob");
+  fs.rmSync(path.join(w.claudeHome, "jobs", lane.id), { recursive: true });
+  const result = w.keeper();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(linesOf(logLines(result.stdout), "nojob"), [
+    `nojob: ${INTERRUPTED(3)}; no job holds session ${lane.sessionId}; claude rm skipped; removed worktree ${lane.worktreePath} (--force); deleted branch worktree-nojob; cleanedAt set`,
+  ]);
+  assert.ok(!w.calls().some((argv) => argv[0] === "rm"));
+  assert.ok(!w.worktreeExists("nojob"));
+  assert.equal(w.recordOf("nojob").cleanedAt, FIXED_NOW);
+});
+
+// protects: --dry-run on an interrupted removal prints the classification and acts on nothing (AC7)
+// fails_when: a dry run runs claude rm, removes or restores anything, or writes a record
+// no_claim: that the real run does the same (the tests above)
+test("keeper --dry-run prints an interrupted removal and changes nothing", (t) => {
+  const w = world(t);
+  const lane = halfDeleted(w, "a5600006", "dryhalf");
+  const before = statusOf(lane.worktreePath);
+  const commitsBefore = w.commits();
+  const result = w.keeper(["--dry-run"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.ok(
+    logLines(result.stdout).includes(`(dry run) dryhalf: ${INTERRUPTED(3)}; would claude rm a5600006, delete worktree-dryhalf if merged into origin/main, set cleanedAt`),
+    result.stdout,
+  );
+  assert.match(before, /^ D src\/f0\.txt$/m);
+  assert.equal(statusOf(lane.worktreePath), before);
+  assert.deepEqual(w.calls(), [["agents", "--json", "--all"]]);
+  assert.deepEqual(w.commits(), commitsBefore);
+});
+
+// protects: --dry-run with a deleted .gitignore and untracked files says it would restore the .gitignore, restores nothing and classifies nothing (AC7)
+// fails_when: a dry run writes the .gitignore back, or prints an interrupted-removal line it cannot know yet
+// no_claim: the real restore (the .gitignore test above)
+test("keeper --dry-run would restore a deleted .gitignore and restores nothing", (t) => {
+  const w = world(t);
+  const lane = halfDeleted(w, "a5600007", "dryignore", { ignore: true });
+  const result = w.keeper(["--dry-run"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const lines = linesOf(logLines(result.stdout).map((line) => line.replace(/^\(dry run\) /, "")), "dryignore");
+  assert.deepEqual(lines.filter((line) => !/would git fetch/.test(line)), [
+    `dryignore: uncommitted: .gitignore, ${SRC.join(", ")}, build/out.js; would restore .gitignore and read the status again`,
+  ]);
+  assert.ok(!fs.existsSync(path.join(lane.worktreePath, ".gitignore")));
+  assert.ok(!w.calls().some((argv) => argv[0] === "rm"));
+});
+
+// protects: a claude rm that runs past FLOW_KEEPER_RM_TIMEOUT_MS is logged with the cause and both numbers, counted in rmTimeouts, and retried; with the timeout above the sleep the same world is cleaned and the count dropped (AC9)
+// fails_when: a timeout reads like any failure, the setting is not honoured, or a later success leaves rmTimeouts in the record
+// no_claim: how long real claude rm takes (the logged duration is the evidence)
+test("keeper logs a claude rm timeout, then cleans once the timeout is long enough", (t) => {
+  const w = world(t);
+  const slow = w.job({ id: "a5600008", slug: "slow" });
+  w.record("slow", { jobId: slow.id, sessionId: slow.sessionId, status: "archived" });
+  const sleep = { FAKE_CLAUDE_RM_SLEEP_JOBS: slow.id };
+
+  const first = w.keeper([], { ...sleep, FAKE_CLAUDE_RM_SLEEP_MS: "3000", FLOW_KEEPER_RM_TIMEOUT_MS: "300" });
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  assertLine(linesOf(logLines(first.stdout), "slow"), /^slow: claude rm a5600008 timed out after \d+ s \(FLOW_KEEPER_RM_TIMEOUT_MS is 300 ms\); cleanup next run$/);
+  assert.equal(w.recordOf("slow").rmTimeouts, 1);
+  assert.equal(w.recordOf("slow").cleanedAt, null);
+  assert.ok(fs.existsSync(path.join(w.claudeHome, "jobs", slow.id)), "killed before it removed anything");
+
+  const second = w.keeper([], { ...sleep, FAKE_CLAUDE_RM_SLEEP_MS: "1000", FLOW_KEEPER_RM_TIMEOUT_MS: "10000" });
+  assert.equal(second.status, 0, second.stdout + second.stderr);
+  assertLine(linesOf(logLines(second.stdout), "slow"), /^slow: claude rm a5600008 in \d+ s; cleanedAt set$/);
+  assert.ok(!w.worktreeExists("slow"));
+  assert.ok(!("rmTimeouts" in w.recordOf("slow")));
+});
+
+// protects: before any git command in it, a worktree directory whose .git file is gone is named for the owner once and nothing else happens: git would otherwise resolve to the main checkout and act there; a directory in no repository gets the rev-parse-failed form (AC12)
+// fails_when: the keeper fetches, reads the status of or restores files in the main checkout, removes anything, or repeats the line every run
+// no_claim: repairing such a worktree (the README's Troubleshooting entry; a later issue)
+test("keeper names a worktree whose .git is gone once and acts on nothing", (t) => {
+  const w = world(t);
+  const lane = w.job({ id: "a5600009", slug: "nogit" });
+  w.record("nogit", { jobId: lane.id, sessionId: lane.sessionId, status: "archived" });
+  fs.rmSync(path.join(lane.worktreePath, ".git"));
+  // A directory in no repository at all, as a job's worktree path.
+  const loose = w.job({ id: "a560000a", slug: "loose", worktree: false });
+  const looseDir = path.join(w.root, "loose", "wt");
+  fs.mkdirSync(looseDir, { recursive: true });
+  const looseState = path.join(w.claudeHome, "jobs", loose.id, "state.json");
+  fs.writeFileSync(looseState, JSON.stringify({ ...JSON.parse(fs.readFileSync(looseState, "utf8")), worktreePath: looseDir }));
+  w.record("loose", { jobId: loose.id, sessionId: loose.sessionId, status: "archived" });
+  // origin/main moves on, so a fetch in the main checkout would change its ref file.
+  const clone = path.join(w.root, "mover");
+  gitIn(w.root, ["clone", "-q", w.origin, clone]);
+  gitIn(clone, ["commit", "-q", "--allow-empty", "-m", "moved on"]);
+  gitIn(clone, ["push", "-q", "origin", "main"]);
+  const ref = path.join(w.repo, ".git", "refs", "remotes", "origin", "main");
+  assert.ok(fs.existsSync(ref), "the main checkout keeps origin/main as a loose ref");
+  const refBefore = [fs.statSync(ref).mtimeMs, fs.readFileSync(ref, "utf8")];
+  const mainStatus = statusOf(w.repo);
+  const env = { GIT_CEILING_DIRECTORIES: w.root }; // git never looks above the test's root
+
+  const first = w.keeper([], env);
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  const lines = logLines(first.stdout);
+  assert.deepEqual(linesOf(lines, "nogit"), [`nogit: not a worktree: ${lane.worktreePath} (git resolves to ${w.repo}); needs the owner (README: Troubleshooting › not a worktree)`]);
+  assert.deepEqual(linesOf(lines, "loose"), [`loose: not a worktree: ${looseDir} (git rev-parse failed); needs the owner (README: Troubleshooting › not a worktree)`]);
+  assert.deepEqual([fs.statSync(ref).mtimeMs, fs.readFileSync(ref, "utf8")], refBefore, "no fetch ran in the main checkout");
+  assert.equal(statusOf(w.repo), mainStatus);
+  assert.ok(!w.calls().some((argv) => argv[0] === "rm"));
+  assert.ok(fs.existsSync(lane.worktreePath) && fs.existsSync(looseDir));
+  assert.match(w.recordOf("nogit").cleanupBlocked, /^not a worktree: /);
+  assert.equal(w.recordOf("nogit").cleanedAt, null);
+
+  const commits = w.commits();
+  const second = w.keeper([], env);
+  assert.equal(second.status, 0, second.stdout + second.stderr);
+  assert.deepEqual([...linesOf(logLines(second.stdout), "nogit"), ...linesOf(logLines(second.stdout), "loose")], [], "logged once");
+  assert.deepEqual(w.commits(), commits, "cleanupBlocked unchanged");
+});
+
+// protects: a slug whose claude rm timed out 3 runs in a row is skipped and named once, so it does not use up every run while other records wait; once its job is gone the next run finishes it and drops the bookkeeping (AC13)
+// fails_when: a stuck job is retried every run, the skip line repeats, another archived record is not cleaned, or the record keeps rmTimeouts or cleanupBlocked after cleanup
+// no_claim: why real claude rm hangs
+test("keeper skips a slug after three claude rm timeouts and finishes it once its job is gone", (t) => {
+  const w = world(t);
+  const stuck = w.job({ id: "a560000b", slug: "stuck" });
+  w.record("stuck", { jobId: stuck.id, sessionId: stuck.sessionId, status: "archived" });
+  const env = { FAKE_CLAUDE_RM_SLEEP_JOBS: stuck.id, FAKE_CLAUDE_RM_SLEEP_MS: "3000", FLOW_KEEPER_RM_TIMEOUT_MS: "300" };
+  for (const count of [1, 2, 3]) {
+    const run = w.keeper([], env);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assertLine(linesOf(logLines(run.stdout), "stuck"), /^stuck: claude rm a560000b timed out after \d+ s/);
+    assert.equal(w.recordOf("stuck").rmTimeouts, count);
+  }
+  const healthy = w.job({ id: "a560000c", slug: "healthy" });
+  w.record("healthy", { jobId: healthy.id, sessionId: healthy.sessionId, status: "archived" });
+  // From here the timeout is long enough for both jobs: had the keeper not skipped
+  // stuck, its claude rm would now succeed and the assertions below would fail.
+  env.FLOW_KEEPER_RM_TIMEOUT_MS = "10000";
+
+  const fourth = w.keeper([], env);
+  assert.equal(fourth.status, 0, fourth.stdout + fourth.stderr);
+  const skip = "stuck: claude rm a560000b timed out 3 runs in a row; needs the owner: run claude rm a560000b by hand (README: Troubleshooting › claude rm times out)";
+  assert.deepEqual(linesOf(logLines(fourth.stdout), "stuck"), [skip]);
+  assertLine(linesOf(logLines(fourth.stdout), "healthy"), /^healthy: claude rm a560000c in \d+ s; cleanedAt set$/);
+  assert.equal(w.recordOf("healthy").cleanedAt, FIXED_NOW);
+
+  const fifth = w.keeper([], env);
+  assert.equal(fifth.status, 0, fifth.stdout + fifth.stderr);
+  assert.deepEqual(linesOf(logLines(fifth.stdout), "stuck"), [], "the skip is named once");
+  assert.equal(w.recordOf("stuck").cleanedAt, null);
+
+  fs.rmSync(path.join(w.claudeHome, "jobs", stuck.id), { recursive: true }); // the owner's claude rm by hand
+  const after = w.keeper([], env);
+  assert.equal(after.status, 0, after.stdout + after.stderr);
+  assert.deepEqual(linesOf(logLines(after.stdout), "stuck"), [
+    `stuck: no job holds session ${stuck.sessionId}; claude rm skipped; removed worktree ${stuck.worktreePath}; deleted branch worktree-stuck; cleanedAt set`,
+  ]);
+  const record = w.recordOf("stuck");
+  assert.equal(record.cleanedAt, FIXED_NOW);
+  assert.ok(!("rmTimeouts" in record) && !("cleanupBlocked" in record), JSON.stringify(record));
+});
+
+// protects: FLOW_KEEPER_RM_TIMEOUT_MS and FLOW_KEEPER_BUDGET_MS are checked once at startup; a bad value stops the run (exit 2) before claude agents is called; a budget of 0 stays valid (AC14)
+// fails_when: NaN or 0 reaches execFileSync as a timeout (0 means none), the run acts anyway, or a 0 budget is refused
+// no_claim: values the plist sets (it sets neither)
+test("keeper refuses a bad rm timeout or budget before any step", (t) => {
+  const w = world(t);
+  const refusals = [
+    [{ FLOW_KEEPER_RM_TIMEOUT_MS: "abc" }, 'FLOW_KEEPER_RM_TIMEOUT_MS must be a positive integer (milliseconds), got "abc"'],
+    [{ FLOW_KEEPER_RM_TIMEOUT_MS: "0" }, 'FLOW_KEEPER_RM_TIMEOUT_MS must be a positive integer (milliseconds), got "0"'],
+    [{ FLOW_KEEPER_BUDGET_MS: "abc" }, 'FLOW_KEEPER_BUDGET_MS must be a non-negative integer (milliseconds), got "abc"'],
+  ];
+  for (const [env, line] of refusals) {
+    const result = w.keeper([], env);
+    assert.equal(result.status, 2, `${JSON.stringify(env)}: ${result.stdout}${result.stderr}`);
+    assert.deepEqual(logLines(result.stdout), [line]);
+    assert.deepEqual(w.calls(), [], "nothing ran");
+  }
+  w.job({ id: "a560000f", slug: "late" }); // a step the budget stops
+  const zero = w.keeper([], { FLOW_KEEPER_BUDGET_MS: "0" });
+  assert.equal(zero.status, 0, zero.stdout + zero.stderr);
+  assertLine(logLines(zero.stdout), /run budget of 0 s used up/);
+});
+
+// protects: rule 4 writes the .gitignore back only when nothing else is changed and nothing is unpushed, so the keeper never writes into a worktree it then leaves (AC15)
+// fails_when: a deleted .gitignore is restored in a worktree that stays `uncommitted` or `unpushed`
+// no_claim: other tracked files (only .gitignore is ever restored)
+test("keeper restores no .gitignore in a worktree with a modified file or an unpushed commit", (t) => {
+  const w = world(t);
+  const modified = halfDeleted(w, "a560000d", "ignmod", { ignore: true });
+  fs.writeFileSync(path.join(modified.worktreePath, "README.md"), "changed\n");
+  const local = halfDeleted(w, "a560000e", "ignlocal", { ignore: true });
+  gitIn(local.worktreePath, ["commit", "-q", "--allow-empty", "-m", "local only"]);
+  const result = w.keeper();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const lines = logLines(result.stdout);
+  assert.deepEqual(linesOf(lines, "ignmod"), [`ignmod: uncommitted: .gitignore, README.md, ${SRC.join(", ")}, build/out.js`]);
+  assert.deepEqual(linesOf(lines, "ignlocal"), [`ignlocal: uncommitted: .gitignore, ${SRC.join(", ")}, build/out.js`]);
+  for (const lane of [modified, local]) assert.ok(!fs.existsSync(path.join(lane.worktreePath, ".gitignore")), lane.slug);
+  assert.ok(!w.calls().some((argv) => argv[0] === "rm"));
+});
+
+// protects: an interrupted removal is read again after claude rm and before git worktree remove --force, so a file saved there while claude rm ran is not deleted; the next run classifies it as usual
+// fails_when: --force runs on the status read taken before claude rm, deleting the new file
+// no_claim: who writes into an archived session's worktree (nobody should)
+test("keeper reads an interrupted removal again before --force and keeps new work", (t) => {
+  const w = world(t);
+  const lane = halfDeleted(w, "a5600011", "saved");
+  const gitLog = gitArgvLog(w);
+  const result = w.keeper([], { FAKE_CLAUDE_RM_WRITES: "keep.txt", ...gitLog.env });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(anyDuration(linesOf(logLines(result.stdout), "saved")), [
+    `saved: ${INTERRUPTED(3)}; claude rm a5600011 in N s; uncommitted: ${SRC.join(", ")}, keep.txt; cleanup next run`,
+  ]);
+  assert.deepEqual(gitLog.removes(), [], "no git worktree remove ran");
+  assert.ok(fs.existsSync(path.join(lane.worktreePath, "keep.txt")));
+  assert.equal(w.recordOf("saved").cleanedAt, null);
+
+  const next = w.keeper();
+  assert.deepEqual(linesOf(logLines(next.stdout), "saved"), [`saved: uncommitted: ${SRC.join(", ")}, keep.txt`]);
+});
+
+// protects: the read before --force also checks for unpushed commits, so a commit made while claude rm ran (on a detached HEAD it would live only in the worktree's reflog) is not deleted with the worktree
+// fails_when: --force runs although HEAD now has a commit no remote has
+// no_claim: who commits in an archived session's worktree (nobody should)
+test("keeper reads unpushed commits again before --force and leaves the worktree", (t) => {
+  const w = world(t);
+  const lane = halfDeleted(w, "a5600018", "committed");
+  const result = w.keeper([], { FAKE_CLAUDE_RM_COMMITS: "1" });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(anyDuration(linesOf(logLines(result.stdout), "committed")), [
+    `committed: ${INTERRUPTED(3)}; claude rm a5600018 in N s; unpushed: 1 commits; cleanup next run`,
+  ]);
+  assert.ok(fs.existsSync(lane.worktreePath));
+  assert.equal(w.recordOf("committed").cleanedAt, null);
+});
+
+// protects: the timeout streak counts only timeouts in a row: any other claude rm failure drops rmTimeouts; a record with a streak below 3 whose job is gone is cleaned and loses the key
+// fails_when: rmTimeouts keeps counting across other failures (a slug skipped too early), or survives a cleanup
+// no_claim: which failures real claude rm prints
+test("keeper ends a claude rm timeout streak on another failure and drops it on cleanup", (t) => {
+  const w = world(t);
+  const failing = w.job({ id: "a5600012", slug: "streak" });
+  w.record("streak", { jobId: failing.id, sessionId: failing.sessionId, status: "archived", rmTimeouts: 2 });
+  w.record("fixed", { jobId: "a5600013", sessionId: "a5600013-gone", status: "archived", rmTimeouts: 1 }); // the owner removed its job and worktree
+  const result = w.keeper([], { FAKE_CLAUDE_RM_FAILS: "1" });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assertLine(linesOf(logLines(result.stdout), "streak"), /^streak: claude rm a5600012 failed after \d+ s: Error: fake claude rm failed for another reason; cleanup next run$/);
+  const streak = w.recordOf("streak");
+  assert.ok(!("rmTimeouts" in streak), JSON.stringify(streak));
+  assert.equal(streak.cleanedAt, null);
+  assert.deepEqual(linesOf(logLines(result.stdout), "fixed"), [`fixed: worktree missing (${w.worktreePath("fixed")}); cleanedAt set`]);
+  assert.ok(!("rmTimeouts" in w.recordOf("fixed")));
+});
+
+// protects: the worktree-missing call site uses the keeper's timeout, counts a timeout, logs a failure with its duration, honours the skip after 3 timeouts, and a dry run shows the skip a real run makes
+// fails_when: that site falls back to removeJob's 15 s default, ignores rmTimeouts, or a dry run says "would claude rm" for a skipped slug
+// no_claim: why a worktree vanishes while its job hangs
+test("keeper's claude rm for a missing worktree times out, fails and is skipped like the others", (t) => {
+  const w = world(t);
+  const gone = w.job({ id: "a5600014", slug: "gonewt", worktree: false });
+  w.record("gonewt", { jobId: gone.id, sessionId: gone.sessionId, status: "archived" });
+  const missing = `gonewt: worktree missing (${w.worktreePath("gonewt")}); `;
+  const sleep = { FAKE_CLAUDE_RM_SLEEP_JOBS: gone.id, FAKE_CLAUDE_RM_SLEEP_MS: "3000" };
+
+  const timedOut = w.keeper([], { ...sleep, FLOW_KEEPER_RM_TIMEOUT_MS: "300" });
+  assertLine(linesOf(logLines(timedOut.stdout), "gonewt"), new RegExp(`^${missing.replace(/[()/.]/g, "\\$&")}claude rm a5600014 timed out after \\d+ s \\(FLOW_KEEPER_RM_TIMEOUT_MS is 300 ms\\); cleanup next run$`));
+  assert.equal(w.recordOf("gonewt").rmTimeouts, 1);
+
+  const failed = w.keeper([], { FAKE_CLAUDE_RM_FAILS: "1" });
+  assertLine(linesOf(logLines(failed.stdout), "gonewt"), /claude rm a5600014 failed after \d+ s: Error: fake claude rm failed for another reason; cleanup next run$/);
+  assert.ok(!("rmTimeouts" in w.recordOf("gonewt")));
+
+  w.record("gonewt", { jobId: gone.id, sessionId: gone.sessionId, status: "archived", rmTimeouts: 3 });
+  const skip = "gonewt: claude rm a5600014 timed out 3 runs in a row; needs the owner: run claude rm a5600014 by hand (README: Troubleshooting › claude rm times out)";
+  const dry = w.keeper(["--dry-run"], sleep);
+  assert.deepEqual(linesOf(logLines(dry.stdout).map((line) => line.replace(/^\(dry run\) /, "")), "gonewt"), [skip]);
+  const skipped = w.keeper([], { ...sleep, FLOW_KEEPER_RM_TIMEOUT_MS: "10000" }); // long enough: a missing skip would remove it
+  assert.deepEqual(linesOf(logLines(skipped.stdout), "gonewt"), [skip]);
+  assert.ok(fs.existsSync(path.join(w.claudeHome, "jobs", gone.id)));
+  assert.equal(w.recordOf("gonewt").cleanedAt, null);
+});
+
+// protects: once the owner has dealt with a worktree named "not a worktree" (moved aside and pruned, job removed, as the README says), the next run marks it cleaned and drops cleanupBlocked
+// fails_when: cleanupBlocked keeps a fixed record blocked, or survives the cleanup
+// no_claim: the owner's exact repair steps
+test("keeper cleans a not-a-worktree record once the owner has fixed it", (t) => {
+  const w = world(t);
+  const lane = w.job({ id: "a5600015", slug: "fixme" });
+  w.record("fixme", { jobId: lane.id, sessionId: lane.sessionId, status: "archived" });
+  fs.rmSync(path.join(lane.worktreePath, ".git"));
+  w.keeper();
+  assert.match(w.recordOf("fixme").cleanupBlocked, /^not a worktree: /);
+  fs.renameSync(lane.worktreePath, path.join(w.root, "fixme-aside"));
+  gitIn(w.repo, ["worktree", "prune"]);
+  fs.rmSync(path.join(w.claudeHome, "jobs", lane.id), { recursive: true });
+  const result = w.keeper();
+  assert.deepEqual(linesOf(logLines(result.stdout), "fixme"), [`fixme: worktree missing (${lane.worktreePath}); cleanedAt set`]);
+  const record = w.recordOf("fixme");
+  assert.equal(record.cleanedAt, FIXED_NOW);
+  assert.ok(!("cleanupBlocked" in record), JSON.stringify(record));
+});
+
+// protects: the guard refuses a job whose worktree path is a main checkout (git resolves to the path itself, but it has a .git directory, not a .git file), so nothing is restored or removed there
+// fails_when: a main checkout passes the guard and the keeper runs status, restore or remove in it
+// no_claim: how a job's state.json could name the main checkout
+test("keeper refuses a worktree path that is a main checkout", (t) => {
+  const w = world(t);
+  const job = w.job({ id: "a5600016", slug: "mainco", worktree: false });
+  const state = path.join(w.claudeHome, "jobs", job.id, "state.json");
+  fs.writeFileSync(state, JSON.stringify({ ...JSON.parse(fs.readFileSync(state, "utf8")), worktreePath: w.repo }));
+  w.record("mainco", { jobId: job.id, sessionId: job.sessionId, status: "archived" });
+  const result = w.keeper();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(linesOf(logLines(result.stdout), "mainco"), [
+    `mainco: not a worktree: ${w.repo} (a main checkout, not a linked worktree); needs the owner (README: Troubleshooting › not a worktree)`,
+  ]);
+  assert.ok(!w.calls().some((argv) => argv[0] === "rm"));
+});
+
+// protects: with its .gitignore gone, a worktree whose ignored files list past 1 MiB in git status is still read, restored and finished (the status read's 64 MiB buffer)
+// fails_when: the status read fails at Node's 1 MiB default, and the keeper logs "git status failed" every run
+// no_claim: the size of a real node_modules (6000 long names stand in for it)
+test("keeper reads a status above 1 MiB and finishes the interrupted removal", (t) => {
+  const w = world(t);
+  const lane = halfDeleted(w, "a5600017", "huge", { ignore: true });
+  const pad = "n".repeat(200);
+  for (let i = 0; i < 6000; i += 1) fs.writeFileSync(path.join(lane.worktreePath, "build", `${pad}${i}.js`), "");
+  const size = spawnSync("git", ["status", "--porcelain", "-z", "--untracked-files=all"], { cwd: lane.worktreePath, maxBuffer: 64 * 1024 * 1024 }).stdout.length;
+  assert.ok(size > 1024 * 1024, `the status is above 1 MiB (${size} bytes)`);
+  const result = w.keeper();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assertLine(anyDuration(linesOf(logLines(result.stdout), "huge")), new RegExp(`^huge: ${INTERRUPTED(3)}; claude rm a5600017 in N s; removed worktree [^;]*huge \\(--force\\); deleted branch worktree-huge; cleanedAt set$`));
+  assert.ok(!w.worktreeExists("huge"));
 });

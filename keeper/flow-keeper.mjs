@@ -65,17 +65,40 @@ const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LABEL = "com.product-dev-flow.keeper";
 const ARGS = process.argv.slice(2);
 const DRY_RUN = ARGS.includes("--dry-run");
-// launchd starts a run every 300 s (and skips a start while a run is still going). No
-// new step starts after this budget; the slowest single step (a cleanup: fetch 30 s,
-// claude rm retries about 95 s, a lock wait of 45 s) then still ends inside 300 s.
-const RUN_BUDGET_MS = Number(process.env.FLOW_KEEPER_BUDGET_MS ?? 120_000);
-const RUN_DEADLINE = Date.now() + RUN_BUDGET_MS;
-// git status may refresh a worktree's index as a side effect; a dry run writes nothing.
-process.env.GIT_OPTIONAL_LOCKS = "0";
-
 function log(message) {
   console.log(`[${new Date().toISOString()}] ${DRY_RUN ? "(dry run) " : ""}${message}`);
 }
+
+// A whole number of milliseconds from the environment, checked once at startup: a bad
+// value stops the run (exit 2, see the entry) before any step, instead of reaching
+// execFileSync as NaN (or as 0, which Node reads as "no timeout at all").
+const ENV_ERRORS = [];
+function envMs(name, fallback, { allowZero }) {
+  const raw = process.env[name];
+  if (raw === undefined) return fallback;
+  if (/^\d+$/.test(raw) && (allowZero || Number(raw) > 0)) return Number(raw);
+  ENV_ERRORS.push(`${name} must be a ${allowZero ? "non-negative" : "positive"} integer (milliseconds), got ${JSON.stringify(raw)}`);
+  return fallback;
+}
+
+// launchd starts a run every 300 s and never starts a second one while a run is still
+// going; the next run simply starts later. No new step starts after this budget, but
+// the step under way finishes: a cleanup that starts just inside it can run several
+// minutes past the 300 s interval (its git commands 30 s each at worst, a state-lock
+// wait 45 s, and claude rm RM_TIMEOUT_MS per attempt, up to 6 attempts in the
+// arithmetic bound, although a lock refusal returns in under a second, so about
+// 7 minutes in practice). No step is cut short for it.
+const RUN_BUDGET_MS = envMs("FLOW_KEEPER_BUDGET_MS", 120_000, { allowZero: true });
+const RUN_DEADLINE = Date.now() + RUN_BUDGET_MS;
+// The keeper's claude rm: deleting a big worktree (node_modules, a build) under load
+// takes longer than the 15 s the spawn rollback allows, and a kill halfway leaves a
+// half-deleted worktree. The keeper holds no lock meanwhile.
+const RM_TIMEOUT_MS = envMs("FLOW_KEEPER_RM_TIMEOUT_MS", 120_000, { allowZero: false });
+// After this many claude rm timeouts in a row a slug is skipped and named for the owner,
+// so one stuck job does not use up every run's budget.
+const RM_TIMEOUTS_BEFORE_SKIP = 3;
+// git status may refresh a worktree's index as a side effect; a dry run writes nothing.
+process.env.GIT_OPTIONAL_LOCKS = "0";
 
 function firstLine(text) {
   return String(text).trim().split("\n")[0];
@@ -117,13 +140,16 @@ function freshRecord(slug) {
 
 // Changes one record under the state lock. stillWanted(current) re-checks the record
 // as it is now (another flow command may have changed it since it was read).
-function setRecord(slug, changes, message, stillWanted) {
+// drop: keys removed in the same write.
+function setRecord(slug, changes, message, stillWanted, drop = []) {
   if (DRY_RUN) return false;
   try {
     return transact(message, (ctx) => {
       const current = ctx.readJson(recordPath(slug));
       if (!stillWanted(current)) return false;
-      ctx.writeJson(recordPath(slug), { ...current, ...changes });
+      const next = { ...current, ...changes };
+      for (const key of drop) delete next[key];
+      ctx.writeJson(recordPath(slug), next);
       ctx.commit(message);
       return true;
     });
@@ -255,16 +281,146 @@ function deleteBranches(slug, repo, branches, base) {
 }
 
 // branchesLeft goes into the record only when cleanup left a branch, so a record
-// without one looks as it always did.
+// without one looks as it always did. The keeper's bookkeeping while a cleanup waits
+// (rmTimeouts, cleanupBlocked) is dropped in the same write, never a second commit.
+const stillToClean = (current) => isArchived(current) && !current.cleanedAt;
+
 function markCleaned(record, summary, branchesLeft = []) {
-  const wanted = (current) => isArchived(current) && !current.cleanedAt;
   const changes = branchesLeft.length > 0 ? { cleanedAt: now(), branchesLeft } : { cleanedAt: now() };
   if (DRY_RUN) return log(`${record.slug}: ${summary}; would set cleanedAt`);
-  if (setRecord(record.slug, changes, `keeper: ${record.slug} cleaned`, wanted)) log(`${record.slug}: ${summary}; cleanedAt set`);
+  if (setRecord(record.slug, changes, `keeper: ${record.slug} cleaned`, stillToClean, ["rmTimeouts", "cleanupBlocked"])) {
+    log(`${record.slug}: ${summary}; cleanedAt set`);
+  }
 }
 
+// A cleanup that needs the owner is logged once, not every 5 minutes: the record keeps
+// the reason in cleanupBlocked, and the line is printed again only when the reason
+// changes. A dry run writes nothing, so it prints the line every time.
+function blockOnce(record, reason) {
+  if (!DRY_RUN && record.cleanupBlocked === reason) return;
+  log(`${record.slug}: ${reason}`);
+  setRecord(record.slug, { cleanupBlocked: reason }, `keeper: ${record.slug} cleanup blocked`, stillToClean);
+}
+
+const seconds = (ms) => Math.round(ms / 1000);
+
+// Rule for a job whose claude rm keeps timing out: skipped (and named once) after
+// RM_TIMEOUTS_BEFORE_SKIP timeouts in a row, until the owner removes it by hand; then
+// no job holds the session and the next run finishes the worktree without claude rm.
+// Returns true when the caller must not run claude rm.
+function rmSkipped(record, target) {
+  if ((record.rmTimeouts ?? 0) < RM_TIMEOUTS_BEFORE_SKIP) return false;
+  blockOnce(record, `claude rm ${target} timed out ${RM_TIMEOUTS_BEFORE_SKIP} runs in a row; needs the owner: run claude rm ${target} by hand (README: Troubleshooting › claude rm times out)`);
+  return true;
+}
+
+// claude rm with the keeper's timeout. On failure it logs `<prefix>claude rm … ; cleanup
+// next run` and counts a timeout in the record's rmTimeouts (any other failure ends the
+// streak); returns the note for the summary line on success, else null.
+function removeForCleanup(record, target, prefix) {
+  const removed = removeJob(target, { timeoutMs: RM_TIMEOUT_MS });
+  if (removed.ok) return `claude rm ${target} in ${seconds(removed.durationMs)} s`;
+  // WHY the cause is named rather than read from the duration: real claude rm may print
+  // progress before the kill, and the duration includes any lock-refusal retries.
+  const why = removed.timedOut
+    ? `timed out after ${seconds(removed.durationMs)} s (FLOW_KEEPER_RM_TIMEOUT_MS is ${RM_TIMEOUT_MS} ms)`
+    : `failed after ${seconds(removed.durationMs)} s: ${firstLine(removed.output) || "(no output)"}`;
+  log(`${record.slug}: ${prefix}claude rm ${target} ${why}; cleanup next run`);
+  const held = record.rmTimeouts ?? 0;
+  const count = removed.timedOut ? held + 1 : 0;
+  if (count !== held) {
+    if (count > 0) setRecord(record.slug, { rmTimeouts: count }, `keeper: ${record.slug} claude rm timed out`, stillToClean);
+    else setRecord(record.slug, {}, `keeper: ${record.slug} claude rm failed`, stillToClean, ["rmTimeouts"]);
+  }
+  return null;
+}
+
+// Before any git command in the worktree: the directory must still be that worktree.
+// A half-deleted worktree whose .git file is gone makes git resolve to the enclosing
+// main checkout, so a status read (and worse, a restore) would act on that instead.
+// Returns null when it is the worktree, "gone" when the directory vanished meanwhile,
+// else the reason to log. The same directory is compared by device and inode, not by
+// path text: the path may go through a symlink, or differ in letter case on macOS.
+function notAWorktree(worktreePath) {
+  let dir;
+  try {
+    dir = fs.statSync(worktreePath);
+  } catch {
+    return "gone";
+  }
+  const help = "needs the owner (README: Troubleshooting › not a worktree)";
+  // One call, three lines: the top of the checkout, its own git dir, the shared one.
+  const lines = git(worktreePath, ["rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"], { allowFail: true })?.trim().split("\n");
+  const [top, gitDir, commonDir] = lines?.length === 3 ? lines : [];
+  if (!top) return fs.existsSync(worktreePath) ? `not a worktree: ${worktreePath} (git rev-parse failed); ${help}` : "gone";
+  let same = false;
+  try {
+    const resolved = fs.statSync(top);
+    same = resolved.dev === dir.dev && resolved.ino === dir.ino;
+  } catch {
+    // git named a directory that cannot be read: not this one
+  }
+  if (!same) return `not a worktree: ${worktreePath} (git resolves to ${top}); ${help}`;
+  // A main checkout passes the test above; only a linked worktree has a git dir of its
+  // own apart from the shared one (git may print either relative to the worktree).
+  const linked = path.resolve(worktreePath, gitDir) !== path.resolve(worktreePath, commonDir);
+  return linked ? null : `not a worktree: ${worktreePath} (a main checkout, not a linked worktree); ${help}`;
+}
+
+// Read again right before git worktree remove --force, which deletes whatever is in the
+// worktree: claude rm may have run for minutes since the first read. Returns null when
+// it is still only missing tracked files and nothing unpushed, "gone" when the
+// directory vanished, else the reason to log. (A commit made meanwhile on a detached
+// HEAD would live only in the worktree's reflog, which --force deletes.)
+function changedBeforeForce(worktreePath) {
+  const blocked = notAWorktree(worktreePath);
+  if (blocked) return blocked;
+  const entries = readStatus(worktreePath);
+  if (entries === null) return `git status failed in ${worktreePath}`;
+  if (!entries.every((entry) => entry.code === MISSING)) return `uncommitted: ${shownPaths(entries)}`;
+  const listed = git(worktreePath, ["rev-list", "HEAD", "--not", "--remotes"], { allowFail: true });
+  if (listed === null) return `git rev-list failed in ${worktreePath}`;
+  const count = listed.split("\n").filter(Boolean).length;
+  return count > 0 ? `unpushed: ${count} commits` : null;
+}
+
+// git status --porcelain -z: entries "XY path" separated by NUL, paths never quoted. A
+// rename or copy entry is followed by its original path as one more field, skipped.
+// --untracked-files=all: a repo's status.showUntrackedFiles=no must not hide new files.
+// Returns [{ code, path }], or null when git status failed.
+// 64 MiB and RM_TIMEOUT_MS: with its .gitignore gone, a half-deleted worktree lists
+// every file of node_modules one by one, far past Node's default 1 MiB, and under load
+// that listing can take longer than git's 30 s; either way the read would fail.
+const STATUS_MAX_BUFFER = 64 * 1024 * 1024;
+function readStatus(worktreePath) {
+  const raw = git(worktreePath, ["status", "--porcelain", "-z", "--untracked-files=all"], { allowFail: true, maxBuffer: STATUS_MAX_BUFFER, timeoutMs: RM_TIMEOUT_MS });
+  if (raw === null) return null;
+  const fields = raw.split("\0");
+  if (fields.at(-1) === "") fields.pop();
+  const entries = [];
+  for (let index = 0; index < fields.length; index += 1) {
+    const code = fields[index].slice(0, 2);
+    entries.push({ code, path: fields[index].slice(3) });
+    if (/[RC]/.test(code)) index += 1;
+  }
+  return entries;
+}
+
+// A path in a log line: quoted when it holds a space or a control character, so a file
+// name cannot forge a line or blur where one path ends.
+const shownPath = (file) => (/[\s\x00-\x1f\x7f]/.test(file) ? JSON.stringify(file) : file);
+
+function shownPaths(entries) {
+  const paths = entries.map((entry) => shownPath(entry.path));
+  return (paths.length > 10 ? [...paths.slice(0, 10), `… ${paths.length - 10} more`] : paths).join(", ");
+}
+
+const MISSING = " D"; // tracked, index unchanged, file gone from the disk
+const UNTRACKED = "??";
+const isIgnoreFile = (file) => file.split("/").at(-1) === ".gitignore";
+
 // Decided outside the state lock (fetch, status, rev-list can take seconds); the lock
-// is taken only in markCleaned, to re-read and write the record.
+// is taken only in setRecord and markCleaned, to re-read and write the record.
 function cleanup(record, sessions) {
   const slug = record.slug;
   let config;
@@ -284,10 +440,13 @@ function cleanup(record, sessions) {
     // Nothing on disk to lose: the job (if one still holds the session) goes too.
     const missing = `worktree missing (${worktreePath})`;
     if (!target) return markCleaned(record, missing);
+    // A worktree can vanish while its job still hangs: the skip applies here too, and
+    // before the dry-run line, so a dry run says what a real run does.
+    if (rmSkipped(record, target)) return;
     if (DRY_RUN) return markCleaned(record, `${missing}; would claude rm ${target}`);
-    const removed = removeJob(target);
-    if (!removed.ok) return log(`${slug}: ${missing}; ${firstLine(removed.message)}; cleanup next run`);
-    return markCleaned(record, `${missing}; claude rm ${target}`);
+    const removed = removeForCleanup(record, target, `${missing}; `);
+    if (removed) markCleaned(record, `${missing}; ${removed}`);
+    return;
   }
   // A worktree another job works in (another session, a copy of this one, a session
   // started by hand inside it) is never ours to remove, even under our slug.
@@ -297,23 +456,70 @@ function cleanup(record, sessions) {
   const runner = sessions.find((session) => session.id !== target && inside(session.cwd) && pidRunning(session.pid));
   if (runner) return log(`${slug}: worktree ${worktreePath} is used by running session ${runner.id}; left`);
 
+  const blocked = notAWorktree(worktreePath);
+  if (blocked === "gone") return log(`${slug}: worktree gone meanwhile; cleanup next run`);
+  if (blocked) return blockOnce(record, blocked);
+  // The other claude rm call site: a stuck job is skipped before any work on its
+  // worktree (no fetch, no restore), and a dry run says so too.
+  if (target && rmSkipped(record, target)) return;
+
   if (DRY_RUN) {
     log(`${slug}: would git fetch origin ${base} (skipped in a dry run; using the last fetched refs)`);
   } else if (git(worktreePath, ["fetch", "-q", "--no-write-fetch-head", "origin", base], { allowFail: true }) === null) {
     return log(`${slug}: git fetch origin ${base} failed; cleanup next run`);
   }
-  // --untracked-files=all: a repo's status.showUntrackedFiles=no must not hide new files.
-  const status = git(worktreePath, ["status", "--porcelain", "--untracked-files=all"], { allowFail: true });
-  if (status === null) return log(`${slug}: git status failed in ${worktreePath}; cleanup next run`);
-  if (status.trim() !== "") {
-    const paths = status.trimEnd().split("\n").map((line) => line.slice(3));
-    const shown = paths.length > 10 ? [...paths.slice(0, 10), `… ${paths.length - 10} more`] : paths;
-    return log(`${slug}: uncommitted: ${shown.join(", ")}`);
+  const statusFailed = () => log(`${slug}: git status failed in ${worktreePath}; cleanup next run`);
+  let entries = readStatus(worktreePath);
+  if (entries === null) return statusFailed();
+  // Commits no remote has; read at most once and reused. null: rev-list failed.
+  let unpushedCount;
+  const unpushed = () => {
+    if (unpushedCount === undefined) {
+      const listed = git(worktreePath, ["rev-list", "HEAD", "--not", "--remotes"], { allowFail: true });
+      unpushedCount = listed === null ? null : listed.split("\n").filter(Boolean).length;
+    }
+    return unpushedCount;
+  };
+  const revListFailed = () => log(`${slug}: git rev-list failed in ${worktreePath}; cleanup next run`);
+
+  // Deleted ignore files are restored first: with its .gitignore gone, a half-deleted
+  // worktree shows every ignored file (node_modules, build output) as untracked. Only
+  // when nothing is changed but missing and untracked files, and nothing is unpushed:
+  // the files are tracked content of a pushed HEAD. Untracked files the restored
+  // .gitignore does not cover still keep the worktree (it is then left with its
+  // .gitignore back); ones it covers go with the worktree, like any ignored file.
+  const ignoreFiles = entries.filter((entry) => entry.code === MISSING && isIgnoreFile(entry.path)).map((entry) => entry.path);
+  const onlyMissingAndUntracked = entries.every((entry) => entry.code === MISSING || entry.code === UNTRACKED);
+  if (ignoreFiles.length > 0 && onlyMissingAndUntracked && entries.some((entry) => entry.code === UNTRACKED)) {
+    if (unpushed() === null) return revListFailed();
+    if (unpushedCount === 0) {
+      const shownIgnore = ignoreFiles.map(shownPath).join(", ");
+      if (DRY_RUN) return log(`${slug}: uncommitted: ${shownPaths(entries)}; would restore ${shownIgnore} and read the status again`);
+      // The one write into a worktree: check once more that git still resolves to it.
+      const blockedNow = notAWorktree(worktreePath);
+      if (blockedNow === "gone") return log(`${slug}: worktree gone meanwhile; cleanup next run`);
+      if (blockedNow) return blockOnce(record, blockedNow);
+      try {
+        // --literal-pathspecs: a path is a file name, never a glob or :(magic).
+        git(worktreePath, ["--literal-pathspecs", "checkout", "--", ...ignoreFiles]);
+      } catch (error) {
+        const reason = firstLine(String(error.message).replace(/^git --literal-pathspecs checkout .*? failed in .*?: /, ""));
+        return log(`${slug}: uncommitted: ${shownPaths(entries)}; restore of ${shownIgnore} failed: ${reason}; cleanup next run`);
+      }
+      entries = readStatus(worktreePath);
+      if (entries === null) return statusFailed();
+    }
   }
-  const unpushed = git(worktreePath, ["rev-list", "HEAD", "--not", "--remotes"], { allowFail: true });
-  if (unpushed === null) return log(`${slug}: git rev-list failed in ${worktreePath}; cleanup next run`);
-  const count = unpushed.split("\n").filter(Boolean).length;
-  if (count > 0) return log(`${slug}: unpushed: ${count} commits`);
+
+  // An interrupted removal: only missing tracked files, nothing unpushed. That is what a
+  // claude rm killed halfway through deleting the worktree leaves. The name is an
+  // inference: a session that deleted tracked files on purpose and was archived before
+  // committing leaves the same state. Removing it is safe either way, because the files
+  // are tracked content of a pushed HEAD. Anything else stays, as before.
+  if (!entries.every((entry) => entry.code === MISSING)) return log(`${slug}: uncommitted: ${shownPaths(entries)}`);
+  if (unpushed() === null) return revListFailed();
+  if (unpushedCount > 0) return log(`${slug}: unpushed: ${unpushedCount} commits`);
+  const interrupted = entries.length > 0 ? `interrupted removal: ${entries.length} tracked files missing, nothing unpushed` : null;
 
   // The lane's branch: the record's, else whatever the worktree is on now (a lane
   // switches from worktree-<slug> to its Linear branch; `claude rm` keeps both branches
@@ -324,24 +530,37 @@ function cleanup(record, sessions) {
   const branches = [worktreeBranch, laneBranch].filter((branch, index, all) => branch && branch !== base && all.indexOf(branch) === index);
 
   if (DRY_RUN) {
-    log(`${slug}: clean and pushed; would claude rm ${target ?? "(no job holds the session)"}, delete ${branches.join(" and ")} if merged into origin/${base}, set cleanedAt`);
+    log(`${slug}: ${interrupted ?? "clean and pushed"}; would claude rm ${target ?? "(no job holds the session)"}, delete ${branches.join(" and ")} if merged into origin/${base}, set cleanedAt`);
     return;
   }
-  const notes = [];
+  // Order kept: claude rm first, then the worktree. Removing the worktree first would
+  // stop interrupted removals at their source, but how real claude rm treats a job
+  // whose worktree is already gone is unverified live.
+  const notes = interrupted ? [interrupted] : [];
   if (target) {
-    const removed = removeJob(target);
-    if (!removed.ok) return log(`${slug}: ${firstLine(removed.message)}; cleanup next run`);
-    notes.push(`claude rm ${target}`);
+    const removed = removeForCleanup(record, target, interrupted ? `${interrupted}; ` : "");
+    if (!removed) return;
+    notes.push(removed);
   } else {
     notes.push(`no job holds session ${record.sessionId}; claude rm skipped`);
   }
+  // An interrupted removal is read once more before --force (claude rm took a while);
+  // anything but missing files now, and it stays for the next run to classify.
+  const changed = interrupted && fs.existsSync(worktreePath) ? changedBeforeForce(worktreePath) : null;
+  if (changed && changed !== "gone") return log(`${slug}: ${notes.join("; ")}; ${changed}; cleanup next run`);
   if (fs.existsSync(worktreePath)) {
     // claude rm leaves a worktree it does not judge safe, or one it never knew.
-    // It was clean a moment ago; git worktree remove refuses if that changed.
-    if (git(config.repo, ["worktree", "remove", worktreePath], { allowFail: true }) === null) {
-      return log(`${slug}: ${notes.join("; ")}; git worktree remove ${worktreePath} refused; cleanup next run`);
+    // A clean one was clean a moment ago; plain git worktree remove refuses if that
+    // changed. An interrupted removal needs --force (plain remove refuses missing
+    // files), and only that one gets it. A worktree locked with `git worktree lock`
+    // would need --force twice, which the keeper never does. RM_TIMEOUT_MS, not git's
+    // 30 s: deleting what is left under load is slow, and a kill halfway would leave
+    // a half-deleted worktree again.
+    const remove = interrupted ? ["worktree", "remove", "--force", worktreePath] : ["worktree", "remove", worktreePath];
+    if (git(config.repo, remove, { allowFail: true, timeoutMs: RM_TIMEOUT_MS }) === null) {
+      return log(`${slug}: ${notes.join("; ")}; git ${remove.join(" ")} refused; cleanup next run`);
     }
-    notes.push(`removed worktree ${worktreePath}`);
+    notes.push(`removed worktree ${worktreePath}${interrupted ? " (--force)" : ""}`);
   }
   const { notes: branchNotes, left } = deleteBranches(slug, config.repo, branches, base);
   notes.push(...branchNotes);
@@ -687,7 +906,10 @@ function install() {
 try {
   if (ARGS.includes("--plist")) process.stdout.write(plist());
   else if (ARGS.includes("--install")) install();
-  else run();
+  else if (ENV_ERRORS.length > 0) {
+    for (const message of ENV_ERRORS) log(message);
+    process.exitCode = 2;
+  } else run();
 } catch (error) {
   if (ARGS.includes("--plist") || ARGS.includes("--install")) {
     process.stderr.write(`flow-keeper: ${error instanceof FlowError ? `${error.what}\nfix: ${error.fix}` : error.message}\n`);
