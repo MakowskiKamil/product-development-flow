@@ -25,6 +25,15 @@
 // FAKE_CLAUDE_LATE_WORKTREE=1  state.json without worktreePath/worktreeBranch (real claude
 //   writes them seconds later, once the worktree is set up)
 // FAKE_CLAUDE_RM_KEEPS_WORKTREE=1  `rm` removes the job but leaves worktree and branch
+// FAKE_CLAUDE_RM_SLEEP_MS=<n> with FAKE_CLAUDE_RM_SLEEP_JOBS=<id>[,<id>]  `rm` sleeps n ms
+//   before acting, only for the listed job ids (timeout tests; one world can hold a stuck
+//   job and a healthy one). A fake killed by the timeout writes no log line.
+// `rm` on a worktree whose `git status --porcelain` is not empty removes the job and keeps
+//   the worktree and its branch, as real claude rm does ("If it's safe, … delete its
+//   worktree"); logged with keptWorktree: true.
+// FAKE_CLAUDE_RM_WRITES=<name>  `rm` first writes that file into the job's worktree, as
+//   if someone saved work there while claude rm ran (so the worktree is kept).
+// FAKE_CLAUDE_RM_COMMITS=1  `rm` first makes an empty local commit in the job's worktree.
 // FAKE_CLAUDE_STOP_FAILS=1  `stop` prints an error and exits 1
 //
 // For the keeper:
@@ -126,6 +135,7 @@ function background() {
   log({ mode, jobId: job.jobId, sessionId: job.state.sessionId });
 }
 
+// Returns what it logs: { keptWorktree: true } when it kept a worktree with changes.
 function remove(jobId) {
   const file = path.join(jobs, jobId, "state.json");
   const state = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
@@ -135,11 +145,20 @@ function remove(jobId) {
   const slug = state?.respawnFlags?.[state.respawnFlags.indexOf("-w") + 1];
   const worktreePath = state?.worktreePath ?? (slug && path.join(state.cwd, ".claude", "worktrees", slug));
   if (worktreePath && !process.env.FAKE_CLAUDE_RM_KEEPS_WORKTREE && fs.existsSync(worktreePath)) {
+    // Real claude rm deletes the worktree only "if it's safe" (`claude rm --help`,
+    // checked 2026-12-07, Claude Code 2.1.337): a worktree with changes, missing tracked
+    // files included, stays with its branch while the job goes. Plain git worktree
+    // remove would exit 128 here instead.
+    if (process.env.FAKE_CLAUDE_RM_WRITES) fs.writeFileSync(path.join(worktreePath, process.env.FAKE_CLAUDE_RM_WRITES), "saved meanwhile\n");
+    if (process.env.FAKE_CLAUDE_RM_COMMITS) git(worktreePath, ["-c", "user.name=fake", "-c", "user.email=fake@localhost", "commit", "-q", "--allow-empty", "-m", "committed meanwhile"]);
+    const status = execFileSync("git", ["status", "--porcelain"], { cwd: worktreePath, encoding: "utf8" });
+    if (status.trim() !== "") return { keptWorktree: true };
     const branch = state.worktreeBranch ?? `worktree-${slug}`;
     const current = execFileSync("git", ["branch", "--show-current"], { cwd: worktreePath, encoding: "utf8" }).trim();
     git(state.cwd, ["worktree", "remove", worktreePath]);
     if (current === branch) git(state.cwd, ["branch", "-D", branch]);
   }
+  return {};
 }
 
 function agents() {
@@ -179,6 +198,10 @@ else if (argv[0] === "rm") {
   // the stopped process still holds its worktree lock.
   const counter = path.join(home, "rm-refusals");
   const refused = fs.existsSync(counter) ? Number(fs.readFileSync(counter, "utf8")) : 0;
+  const sleepJobs = (process.env.FAKE_CLAUDE_RM_SLEEP_JOBS || "").split(",");
+  if (process.env.FAKE_CLAUDE_RM_SLEEP_MS && sleepJobs.includes(argv[1])) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FAKE_CLAUDE_RM_SLEEP_MS));
+  }
   if (process.env.FAKE_CLAUDE_RM_FAILS) {
     log({ failed: true });
     console.error("Error: fake claude rm failed for another reason");
@@ -190,8 +213,7 @@ else if (argv[0] === "rm") {
     console.error(`kept ${argv[1]} — A Claude Code lock on the worktree names a process that is still running`);
     process.exit(1);
   }
-  remove(argv[1]);
-  log();
+  log(remove(argv[1]));
 } else {
   log();
   console.error(`fake claude: unsupported call ${argv.join(" ")}`);

@@ -16,6 +16,7 @@ import {
   readJobState,
   readPins,
   readRoster,
+  removeJob,
   stopAndRemove,
   updatePins,
 } from "../lib/claudeJobs.mjs";
@@ -254,4 +255,30 @@ test("guardJob rejects malformed job ids", (t) => {
   assert.equal(guardJob("aaaaaaaa", "only-in-dashdash"), null);
   assert.equal(stopAndRemove("aaaaaaaa", "only-in-dashdash").ok, false);
   assert.deepEqual(home.calls(), []);
+});
+
+// protects: removeJob honours timeoutMs (below the fake's sleep: killed, timedOut set, the job kept; above it: removed) and reports durationMs either way, with output and the unchanged message on failure
+// fails_when: the option is ignored (the 15 s default applies), a timeout is reported as an ordinary failure, or the duration is missing
+// no_claim: real claude rm durations; the rollback's default (read in stopAndRemove)
+test("removeJob honours timeoutMs and reports durationMs and timedOut", (t) => {
+  const home = fakeHome(t);
+  Object.assign(process.env, { FAKE_CLAUDE_RM_SLEEP_MS: "1000", FAKE_CLAUDE_RM_SLEEP_JOBS: "abcdef01" });
+  t.after(() => {
+    delete process.env.FAKE_CLAUDE_RM_SLEEP_MS;
+    delete process.env.FAKE_CLAUDE_RM_SLEEP_JOBS;
+  });
+  home.job("abcdef01", STATE);
+
+  const killed = removeJob("abcdef01", { timeoutMs: 200 });
+  assert.equal(killed.ok, false);
+  assert.equal(killed.timedOut, true);
+  assert.ok(killed.durationMs >= 200, `durationMs ${killed.durationMs}`);
+  assert.equal(typeof killed.output, "string");
+  assert.match(killed.message, /^claude rm abcdef01 failed: /);
+  assert.ok(fs.existsSync(path.join(home.home, "jobs", "abcdef01")), "killed before it acted");
+
+  const removed = removeJob("abcdef01", { timeoutMs: 10_000 });
+  assert.equal(removed.ok, true, removed.message);
+  assert.ok(removed.durationMs >= 1000, `durationMs ${removed.durationMs}`);
+  assert.ok(!fs.existsSync(path.join(home.home, "jobs", "abcdef01")));
 });
