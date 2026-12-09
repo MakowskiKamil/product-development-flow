@@ -302,6 +302,14 @@ function blockOnce(record, reason) {
   setRecord(record.slug, { cleanupBlocked: reason }, `keeper: ${record.slug} cleanup blocked`, stillToClean);
 }
 
+// The cleanup goes on past every block (guard and skip passed): a stored reason is
+// removed now, not only once cleaned, so the same block coming back later is logged
+// again. One write, and only for a record that holds one.
+function unblock(record) {
+  if (record.cleanupBlocked === undefined) return;
+  setRecord(record.slug, {}, `keeper: ${record.slug} cleanup unblocked`, stillToClean, ["cleanupBlocked"]);
+}
+
 const seconds = (ms) => Math.round(ms / 1000);
 
 // Rule for a job whose claude rm keeps timing out: skipped (and named once) after
@@ -444,6 +452,7 @@ function cleanup(record, sessions) {
     // before the dry-run line, so a dry run says what a real run does.
     if (rmSkipped(record, target)) return;
     if (DRY_RUN) return markCleaned(record, `${missing}; would claude rm ${target}`);
+    unblock(record);
     const removed = removeForCleanup(record, target, `${missing}; `);
     if (removed) markCleaned(record, `${missing}; ${removed}`);
     return;
@@ -462,6 +471,7 @@ function cleanup(record, sessions) {
   // The other claude rm call site: a stuck job is skipped before any work on its
   // worktree (no fetch, no restore), and a dry run says so too.
   if (target && rmSkipped(record, target)) return;
+  unblock(record);
 
   if (DRY_RUN) {
     log(`${slug}: would git fetch origin ${base} (skipped in a dry run; using the last fetched refs)`);
@@ -488,9 +498,14 @@ function cleanup(record, sessions) {
   // the files are tracked content of a pushed HEAD. Untracked files the restored
   // .gitignore does not cover still keep the worktree (it is then left with its
   // .gitignore back); ones it covers go with the worktree, like any ignored file.
+  // And only when another tracked file is missing too (owner, 2026-12-09): a lone
+  // deleted .gitignore shows no interrupted removal, and may have been deleted on
+  // purpose to add the files it covered; that worktree stays `uncommitted`.
   const ignoreFiles = entries.filter((entry) => entry.code === MISSING && isIgnoreFile(entry.path)).map((entry) => entry.path);
+  const otherMissing = entries.some((entry) => entry.code === MISSING && !isIgnoreFile(entry.path));
   const onlyMissingAndUntracked = entries.every((entry) => entry.code === MISSING || entry.code === UNTRACKED);
-  if (ignoreFiles.length > 0 && onlyMissingAndUntracked && entries.some((entry) => entry.code === UNTRACKED)) {
+  let restored = null;
+  if (ignoreFiles.length > 0 && otherMissing && onlyMissingAndUntracked && entries.some((entry) => entry.code === UNTRACKED)) {
     if (unpushed() === null) return revListFailed();
     if (unpushedCount === 0) {
       const shownIgnore = ignoreFiles.map(shownPath).join(", ");
@@ -506,6 +521,7 @@ function cleanup(record, sessions) {
         const reason = firstLine(String(error.message).replace(/^git --literal-pathspecs checkout .*? failed in .*?: /, ""));
         return log(`${slug}: uncommitted: ${shownPaths(entries)}; restore of ${shownIgnore} failed: ${reason}; cleanup next run`);
       }
+      restored = `restored ${shownIgnore}`;
       entries = readStatus(worktreePath);
       if (entries === null) return statusFailed();
     }
@@ -516,10 +532,12 @@ function cleanup(record, sessions) {
   // inference: a session that deleted tracked files on purpose and was archived before
   // committing leaves the same state. Removing it is safe either way, because the files
   // are tracked content of a pushed HEAD. Anything else stays, as before.
-  if (!entries.every((entry) => entry.code === MISSING)) return log(`${slug}: uncommitted: ${shownPaths(entries)}`);
+  // A restore is named in whatever line follows it.
+  const afterRestore = restored ? `; ${restored}` : "";
+  if (!entries.every((entry) => entry.code === MISSING)) return log(`${slug}: uncommitted: ${shownPaths(entries)}${afterRestore}`);
   if (unpushed() === null) return revListFailed();
   if (unpushedCount > 0) return log(`${slug}: unpushed: ${unpushedCount} commits`);
-  const interrupted = entries.length > 0 ? `interrupted removal: ${entries.length} tracked files missing, nothing unpushed` : null;
+  const interrupted = entries.length > 0 ? `interrupted removal: ${entries.length} tracked files missing, nothing unpushed${afterRestore}` : null;
 
   // The lane's branch: the record's, else whatever the worktree is on now (a lane
   // switches from worktree-<slug> to its Linear branch; `claude rm` keeps both branches

@@ -1037,7 +1037,7 @@ test("keeper restores a deleted .gitignore, then finishes the interrupted remova
   const result = w.keeper();
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(anyDuration(linesOf(logLines(result.stdout), "ignored")), [
-    `ignored: ${INTERRUPTED(3)}; claude rm a5600003 in N s; removed worktree ${lane.worktreePath} (--force); deleted branch worktree-ignored; cleanedAt set`,
+    `ignored: ${INTERRUPTED(3)}; restored .gitignore; claude rm a5600003 in N s; removed worktree ${lane.worktreePath} (--force); deleted branch worktree-ignored; cleanedAt set`,
   ]);
   assert.ok(!w.worktreeExists("ignored"));
   assert.equal(w.recordOf("ignored").cleanedAt, FIXED_NOW);
@@ -1216,6 +1216,66 @@ test("keeper names a worktree whose .git is gone once and acts on nothing", (t) 
   assert.equal(second.status, 0, second.stdout + second.stderr);
   assert.deepEqual([...linesOf(logLines(second.stdout), "nogit"), ...linesOf(logLines(second.stdout), "loose")], [], "logged once");
   assert.deepEqual(w.commits(), commits, "cleanupBlocked unchanged");
+
+  // A dry run writes nothing, so it prints the stored reason every time.
+  const dry = w.keeper(["--dry-run"], env);
+  assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+  assert.deepEqual(linesOf(logLines(dry.stdout).map((line) => line.replace(/^\(dry run\) /, "")), "nogit"), [
+    `nogit: not a worktree: ${lane.worktreePath} (git resolves to ${w.repo}); needs the owner (README: Troubleshooting › not a worktree)`,
+  ]);
+  assert.deepEqual(w.commits(), commits, "a dry run commits nothing");
+});
+
+// protects: rule 3: a stored cleanupBlocked is removed as soon as the cleanup gets past its blocks again, so the same block coming back later is logged again
+// fails_when: only markCleaned drops it, and a record that stops at uncommitted keeps a stale reason that silences the next identical block
+// no_claim: how the block was resolved (the owner's repair)
+test("keeper removes a stored cleanupBlocked once the cleanup proceeds again", (t) => {
+  const w = world(t);
+  const lane = w.job({ id: "a5600019", slug: "unblocked" });
+  fs.writeFileSync(path.join(lane.worktreePath, "wip.txt"), "not committed\n");
+  w.record("unblocked", { jobId: lane.id, sessionId: lane.sessionId, status: "archived", cleanupBlocked: `not a worktree: ${lane.worktreePath} (git rev-parse failed); needs the owner (README: Troubleshooting › not a worktree)` });
+  const result = w.keeper();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(linesOf(logLines(result.stdout), "unblocked"), ["unblocked: uncommitted: wip.txt"]);
+  const record = w.recordOf("unblocked");
+  assert.ok(!("cleanupBlocked" in record), JSON.stringify(record));
+  assert.equal(record.cleanedAt, null);
+});
+
+// protects: a restore whose second read still shows untracked files the restored .gitignore does not cover leaves the worktree `uncommitted`, with the .gitignore back and the files kept (rule 4's one write into a worktree that stays)
+// fails_when: such a worktree is removed, its untracked file is lost, or claude rm runs
+// no_claim: whether the session meant to delete its .gitignore
+test("keeper restores a .gitignore, then leaves a worktree that still has untracked work", (t) => {
+  const w = world(t);
+  const lane = halfDeleted(w, "a560001a", "stillwip", { ignore: true });
+  fs.writeFileSync(path.join(lane.worktreePath, "scratch.txt"), "wip\n");
+  const result = w.keeper();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(linesOf(logLines(result.stdout), "stillwip"), [`stillwip: uncommitted: ${SRC.join(", ")}, scratch.txt; restored .gitignore`]);
+  assert.ok(fs.existsSync(path.join(lane.worktreePath, ".gitignore")), "the .gitignore is back");
+  assert.ok(fs.existsSync(path.join(lane.worktreePath, "scratch.txt")));
+  assert.ok(!w.calls().some((argv) => argv[0] === "rm"));
+  assert.equal(w.recordOf("stillwip").cleanedAt, null);
+});
+
+// protects: a .gitignore restore that git refuses is logged with git's reason and classifies nothing; the next run tries again
+// fails_when: the failure crashes the run, is swallowed, or the worktree is classified and removed anyway
+// no_claim: which refusals happen on the real machine (a read-only worktree stands in)
+test("keeper logs a failed .gitignore restore and leaves the worktree", (t) => {
+  const w = world(t);
+  const lane = halfDeleted(w, "a560001b", "readonly", { ignore: true });
+  fs.chmodSync(lane.worktreePath, 0o555);
+  let result;
+  try {
+    result = w.keeper();
+  } finally {
+    fs.chmodSync(lane.worktreePath, 0o755); // writable again, so the test's temp dir can be removed
+  }
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assertLine(linesOf(logLines(result.stdout), "readonly"), new RegExp(`^readonly: uncommitted: \\.gitignore, ${SRC.join(", ").replace(/\./g, "\\.")}, build/out\\.js; restore of \\.gitignore failed: .+; cleanup next run$`));
+  assert.ok(!fs.existsSync(path.join(lane.worktreePath, ".gitignore")));
+  assert.ok(!w.calls().some((argv) => argv[0] === "rm"));
+  assert.equal(w.recordOf("readonly").cleanedAt, null);
 });
 
 // protects: a slug whose claude rm timed out 3 runs in a row is skipped and named once, so it does not use up every run while other records wait; once its job is gone the next run finishes it and drops the bookkeeping (AC13)
@@ -1283,8 +1343,8 @@ test("keeper refuses a bad rm timeout or budget before any step", (t) => {
   assertLine(logLines(zero.stdout), /run budget of 0 s used up/);
 });
 
-// protects: rule 4 writes the .gitignore back only when nothing else is changed and nothing is unpushed, so the keeper never writes into a worktree it then leaves (AC15)
-// fails_when: a deleted .gitignore is restored in a worktree that stays `uncommitted` or `unpushed`
+// protects: rule 4 writes the .gitignore back only when nothing else is changed and nothing is unpushed (AC15)
+// fails_when: a deleted .gitignore is restored in a worktree that also has a modified file or an unpushed commit
 // no_claim: other tracked files (only .gitignore is ever restored)
 test("keeper restores no .gitignore in a worktree with a modified file or an unpushed commit", (t) => {
   const w = world(t);
@@ -1299,6 +1359,22 @@ test("keeper restores no .gitignore in a worktree with a modified file or an unp
   assert.deepEqual(linesOf(lines, "ignlocal"), [`ignlocal: uncommitted: .gitignore, ${SRC.join(", ")}, build/out.js`]);
   for (const lane of [modified, local]) assert.ok(!fs.existsSync(path.join(lane.worktreePath, ".gitignore")), lane.slug);
   assert.ok(!w.calls().some((argv) => argv[0] === "rm"));
+});
+
+// protects: rule 4 (owner, 2026-12-09): a .gitignore that is the only missing tracked file is not restored, so files a session added after deleting it on purpose are never turned into ignored files and deleted; the worktree stays `uncommitted` as before
+// fails_when: the lone .gitignore is restored, the second status comes back empty, and the clean path removes the worktree with the files it now ignores
+// no_claim: why the session deleted its .gitignore
+test("keeper restores no .gitignore that is the only missing tracked file", (t) => {
+  const w = world(t);
+  const lane = halfDeleted(w, "a560001c", "lonely", { ignore: true });
+  gitIn(lane.worktreePath, ["checkout", "--", "src"]); // only the .gitignore stays missing
+  const result = w.keeper();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(linesOf(logLines(result.stdout), "lonely"), ["lonely: uncommitted: .gitignore, build/out.js"]);
+  assert.ok(!fs.existsSync(path.join(lane.worktreePath, ".gitignore")), "nothing restored");
+  assert.ok(fs.existsSync(path.join(lane.worktreePath, "build", "out.js")));
+  assert.ok(!w.calls().some((argv) => argv[0] === "rm"));
+  assert.equal(w.recordOf("lonely").cleanedAt, null);
 });
 
 // protects: an interrupted removal is read again after claude rm and before git worktree remove --force, so a file saved there while claude rm ran is not deleted; the next run classifies it as usual
@@ -1431,6 +1507,6 @@ test("keeper reads a status above 1 MiB and finishes the interrupted removal", (
   assert.ok(size > 1024 * 1024, `the status is above 1 MiB (${size} bytes)`);
   const result = w.keeper();
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assertLine(anyDuration(linesOf(logLines(result.stdout), "huge")), new RegExp(`^huge: ${INTERRUPTED(3)}; claude rm a5600017 in N s; removed worktree [^;]*huge \\(--force\\); deleted branch worktree-huge; cleanedAt set$`));
+  assertLine(anyDuration(linesOf(logLines(result.stdout), "huge")), new RegExp(`^huge: ${INTERRUPTED(3)}; restored \\.gitignore; claude rm a5600017 in N s; removed worktree [^;]*huge \\(--force\\); deleted branch worktree-huge; cleanedAt set$`));
   assert.ok(!w.worktreeExists("huge"));
 });
