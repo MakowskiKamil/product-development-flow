@@ -547,23 +547,52 @@ function cleanup(record, sessions) {
   // The base branch is never deleted, whatever a record or a worktree says.
   const branches = [worktreeBranch, laneBranch].filter((branch, index, all) => branch && branch !== base && all.indexOf(branch) === index);
 
+  // The missing files are restored only when claude rm will run (a job holds the
+  // session): with no job, --force deletes the worktree anyway, and restoring hundreds
+  // of files only to delete them is wasted I/O under load.
+  const restoreFirst = Boolean(interrupted && target);
   if (DRY_RUN) {
-    log(`${slug}: ${interrupted ?? "clean and pushed"}; would claude rm ${target ?? "(no job holds the session)"}, delete ${branches.join(" and ")} if merged into origin/${base}, set cleanedAt`);
+    const restoreNote = restoreFirst ? `restore ${entries.length} tracked files, ` : "";
+    log(`${slug}: ${interrupted ?? "clean and pushed"}; would ${restoreNote}claude rm ${target ?? "(no job holds the session)"}, delete ${branches.join(" and ")} if merged into origin/${base}, set cleanedAt`);
     return;
   }
   // Order kept: claude rm first, then the worktree. Removing the worktree first would
   // stop interrupted removals at their source, but how real claude rm treats a job
-  // whose worktree is already gone is unverified live.
+  // whose worktree is already gone is unverified live. claude rm keeps a job whose
+  // worktree has uncommitted changes, and missing tracked files count (Claude Code
+  // 2.1.341, seen live 2026-12-10: `kept <id> — its worktree is still at …`), so for
+  // an interrupted removal the missing files are restored before it.
   const notes = interrupted ? [interrupted] : [];
+  if (restoreFirst) {
+    // Safe to write: the status shows nothing but missing tracked files and nothing is
+    // unpushed, so the restore only recreates tracked content of a pushed HEAD; nothing
+    // is invented and nothing is overwritten. The keeper never runs git clean.
+    const blockedNow = notAWorktree(worktreePath);
+    if (blockedNow === "gone") return log(`${slug}: worktree gone meanwhile; cleanup next run`);
+    if (blockedNow) return blockOnce(record, blockedNow);
+    const restoreArgs = ["restore", "--source=HEAD", "--worktree", "--", "."];
+    try {
+      // RM_TIMEOUT_MS, not git's 30 s: hundreds of files under load take a while, and a
+      // kill halfway leaves the same state again (the next run retries).
+      git(worktreePath, restoreArgs, { timeoutMs: RM_TIMEOUT_MS });
+    } catch (error) {
+      const prefix = `git ${restoreArgs.join(" ")} failed in ${worktreePath}: `;
+      const message = String(error.message);
+      const reason = firstLine(message.startsWith(prefix) ? message.slice(prefix.length) : message);
+      return log(`${slug}: ${interrupted}; restore of ${entries.length} tracked files failed: ${reason}; cleanup next run`);
+    }
+    notes.push(`restored ${entries.length} tracked files`);
+  }
   if (target) {
-    const removed = removeForCleanup(record, target, interrupted ? `${interrupted}; ` : "");
+    const removed = removeForCleanup(record, target, notes.length > 0 ? `${notes.join("; ")}; ` : "");
     if (!removed) return;
     notes.push(removed);
   } else {
     notes.push(`no job holds session ${record.sessionId}; claude rm skipped`);
   }
-  // An interrupted removal is read once more before --force (claude rm took a while);
-  // anything but missing files now, and it stays for the next run to classify.
+  // An interrupted removal is read once more before --force (claude rm took a while,
+  // and may have left the worktree it was given clean); anything but missing files
+  // now, and it stays for the next run to classify.
   const changed = interrupted && fs.existsSync(worktreePath) ? changedBeforeForce(worktreePath) : null;
   if (changed && changed !== "gone") return log(`${slug}: ${notes.join("; ")}; ${changed}; cleanup next run`);
   if (fs.existsSync(worktreePath)) {
