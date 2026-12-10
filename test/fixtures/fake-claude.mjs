@@ -24,16 +24,19 @@
 // FAKE_CLAUDE_UNREADABLE=1  also create a fresh job folder (badbadba) whose state.json is not JSON
 // FAKE_CLAUDE_LATE_WORKTREE=1  state.json without worktreePath/worktreeBranch (real claude
 //   writes them seconds later, once the worktree is set up)
-// FAKE_CLAUDE_RM_KEEPS_WORKTREE=1  `rm` removes the job but leaves worktree and branch
+// FAKE_CLAUDE_RM_KEEPS_WORKTREE=1  `rm` removes the job but leaves worktree and branch as
+//   they are, clean or not (models "claude rm left the worktree anyway")
 // FAKE_CLAUDE_RM_SLEEP_MS=<n> with FAKE_CLAUDE_RM_SLEEP_JOBS=<id>[,<id>]  `rm` sleeps n ms
 //   before acting, only for the listed job ids (timeout tests; one world can hold a stuck
 //   job and a healthy one). A fake killed by the timeout writes no log line.
-// `rm` on a worktree whose `git status --porcelain` is not empty removes the job and keeps
-//   the worktree and its branch, as real claude rm does ("If it's safe, … delete its
-//   worktree"); logged with keptWorktree: true.
+// `rm` on a worktree whose `git status --porcelain` is not empty keeps the job and the
+//   worktree, prints `kept <id> — its worktree is still at “<path>”` to stderr and exits
+//   1, as real claude rm does (seen live 2026-12-10, Claude Code 2.1.341; missing
+//   tracked files count as changes); logged with keptJob: true.
 // FAKE_CLAUDE_RM_WRITES=<name>  `rm` first writes that file into the job's worktree, as
-//   if someone saved work there while claude rm ran (so the worktree is kept).
+//   if someone saved work there while claude rm ran (so the worktree is dirty).
 // FAKE_CLAUDE_RM_COMMITS=1  `rm` first makes an empty local commit in the job's worktree.
+//   Both run before FAKE_CLAUDE_RM_KEEPS_WORKTREE is read.
 // FAKE_CLAUDE_STOP_FAILS=1  `stop` prints an error and exits 1
 //
 // For the keeper:
@@ -135,29 +138,38 @@ function background() {
   log({ mode, jobId: job.jobId, sessionId: job.state.sessionId });
 }
 
-// Returns what it logs: { keptWorktree: true } when it kept a worktree with changes.
+// Returns what it logs: { keptJob: true } when it refused a worktree with changes (the
+// caller then exits 1).
 function remove(jobId) {
   const file = path.join(jobs, jobId, "state.json");
   const state = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
-  fs.rmSync(path.join(jobs, jobId), { recursive: true, force: true });
-  // Like real claude rm: removes the job's worktree and branch (known from -w even when
-  // state.json does not list them yet).
+  // The job's worktree and branch (known from -w even when state.json does not list
+  // them yet).
   const slug = state?.respawnFlags?.[state.respawnFlags.indexOf("-w") + 1];
   const worktreePath = state?.worktreePath ?? (slug && path.join(state.cwd, ".claude", "worktrees", slug));
-  if (worktreePath && !process.env.FAKE_CLAUDE_RM_KEEPS_WORKTREE && fs.existsSync(worktreePath)) {
-    // Real claude rm deletes the worktree only "if it's safe" (`claude rm --help`,
-    // checked 2026-12-07, Claude Code 2.1.337): a worktree with changes, missing tracked
-    // files included, stays with its branch while the job goes. Plain git worktree
-    // remove would exit 128 here instead.
-    if (process.env.FAKE_CLAUDE_RM_WRITES) fs.writeFileSync(path.join(worktreePath, process.env.FAKE_CLAUDE_RM_WRITES), "saved meanwhile\n");
-    if (process.env.FAKE_CLAUDE_RM_COMMITS) git(worktreePath, ["-c", "user.name=fake", "-c", "user.email=fake@localhost", "commit", "-q", "--allow-empty", "-m", "committed meanwhile"]);
-    const status = execFileSync("git", ["status", "--porcelain"], { cwd: worktreePath, encoding: "utf8" });
-    if (status.trim() !== "") return { keptWorktree: true };
-    const branch = state.worktreeBranch ?? `worktree-${slug}`;
-    const current = execFileSync("git", ["branch", "--show-current"], { cwd: worktreePath, encoding: "utf8" }).trim();
-    git(state.cwd, ["worktree", "remove", worktreePath]);
-    if (current === branch) git(state.cwd, ["branch", "-D", branch]);
+  const hasWorktree = Boolean(worktreePath && fs.existsSync(worktreePath));
+  // What someone does in the worktree while claude rm runs; before the flags below are
+  // read, so a test can combine them with FAKE_CLAUDE_RM_KEEPS_WORKTREE.
+  if (hasWorktree && process.env.FAKE_CLAUDE_RM_WRITES) fs.writeFileSync(path.join(worktreePath, process.env.FAKE_CLAUDE_RM_WRITES), "saved meanwhile\n");
+  if (hasWorktree && process.env.FAKE_CLAUDE_RM_COMMITS) git(worktreePath, ["-c", "user.name=fake", "-c", "user.email=fake@localhost", "commit", "-q", "--allow-empty", "-m", "committed meanwhile"]);
+  if (!hasWorktree || process.env.FAKE_CLAUDE_RM_KEEPS_WORKTREE) {
+    fs.rmSync(path.join(jobs, jobId), { recursive: true, force: true });
+    return {};
   }
+  // Real claude rm keeps a job whose worktree has uncommitted changes, missing tracked
+  // files included: job and worktree both stay, the refusal goes to stderr, exit 1
+  // (seen live 2026-12-10, Claude Code 2.1.341). Plain git worktree remove would exit
+  // 128 here instead.
+  const status = execFileSync("git", ["status", "--porcelain"], { cwd: worktreePath, encoding: "utf8" });
+  if (status.trim() !== "") {
+    console.error(`kept ${jobId} — its worktree is still at “${worktreePath}”`);
+    return { keptJob: true };
+  }
+  fs.rmSync(path.join(jobs, jobId), { recursive: true, force: true });
+  const branch = state.worktreeBranch ?? `worktree-${slug}`;
+  const current = execFileSync("git", ["branch", "--show-current"], { cwd: worktreePath, encoding: "utf8" }).trim();
+  git(state.cwd, ["worktree", "remove", worktreePath]);
+  if (current === branch) git(state.cwd, ["branch", "-D", branch]);
   return {};
 }
 
@@ -213,7 +225,9 @@ else if (argv[0] === "rm") {
     console.error(`kept ${argv[1]} — A Claude Code lock on the worktree names a process that is still running`);
     process.exit(1);
   }
-  log(remove(argv[1]));
+  const removed = remove(argv[1]);
+  log(removed);
+  if (removed.keptJob) process.exit(1);
 } else {
   log();
   console.error(`fake claude: unsupported call ${argv.join(" ")}`);
