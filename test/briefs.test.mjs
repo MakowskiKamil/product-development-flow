@@ -197,7 +197,7 @@ const MAPPING = [
   {
     rule: "the initiative archives a closed project's session without asking the owner",
     files: ["roles/initiative.md"],
-    must: [/`\[DONE\] <name> \(<slug>\): project closed`/, /archive it without asking the owner/, /never relayed or quoted/, /under your initiative, in a project that is `closed`/, /starts `# Card: <name>`/, /its output must say `archived "<name>"`/],
+    must: [/`\[DONE\] <name> \(<slug>\): project closed`/, /archive it without asking the owner/, /never relayed or quoted/, /under your initiative, in a project that is `closed`/, /starts `# Card: <name>`/, /its output must say `archived "<name>"`/, /means the slug is wrong: archive nothing more, send no message to the archiver, and ask the owner/],
     mustNot: [/`flow archive` of a project session only when the owner asks/],
   },
   {

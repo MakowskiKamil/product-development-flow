@@ -189,8 +189,8 @@ test("keeper --dry-run prints the decision for each case and changes nothing", (
   assert.equal(w.recordOf("gone4090").status, "running");
 });
 
-// protects: when the keeper stops a process because the record is archived, its line names the app session id from the job's state.json, or says it is unknown; the 4090 line stays as it was; the keeper writes no appSessionId into the record
-// fails_when: the id is missing from the line or wrong, a job without one breaks the run, the 4090 line changes, or the dry run prints another line or stops anything
+// protects: when the keeper stops a process because the record is archived, its line names the app session id from the job's state.json, or says it is unknown; the 4090 line stays as it was, also on a later run, when the record says archived too; the keeper writes no appSessionId into the record
+// fails_when: the id is missing from the line or wrong, a job without one breaks the run, the 4090 line changes or a later run says that entry needs archiving (or sets its record again), or the dry run prints another line or stops anything
 // no_claim: that anyone archives the entry in the app (the keeper only logs)
 test("keeper names the app session of an archived record it stops", (t) => {
   const w = world(t);
@@ -217,6 +217,13 @@ test("keeper names the app session of an archived record it stops", (t) => {
   assert.equal(real.status, 0, real.stdout + real.stderr);
   for (const pattern of expected) assertLine(logLines(real.stdout), pattern);
   assert.deepEqual(stops(), [known.id, unknown.id, inApp.id]);
+
+  // The processes still run (this test's pid): the first run set in-app's record to archived.
+  assert.equal(w.recordOf("in-app").status, "archived");
+  const later = w.keeper();
+  assert.equal(later.status, 0, later.stdout + later.stderr);
+  for (const pattern of expected) assertLine(logLines(later.stdout), pattern);
+  assert.doesNotMatch(later.stdout, /set to archived/);
   for (const slug of ["known", "unknown", "in-app"]) assert.equal(Object.hasOwn(w.recordOf(slug), "appSessionId"), false);
 });
 

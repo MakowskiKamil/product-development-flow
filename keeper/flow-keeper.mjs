@@ -175,7 +175,9 @@ function decide(session, record, roster) {
   let via = transcriptStatus === "archived" ? "4090" : null;
   if (record && isArchived(record)) {
     status = "archived";
-    via = "record";
+    // The 4090 notice stays the reason once its record says archived too: the app already
+    // archived that entry, so a later run must not say it still needs archiving.
+    via ??= "record";
   }
   if (status === null) {
     log(`${label}: no Remote Control event in its transcript; left alone`);
@@ -789,7 +791,7 @@ function run() {
 
   // A 4090 notice archives the record first, so pins, cleanup and orphans see it.
   for (const d of decisions) {
-    if (d.via !== "4090" || !d.record || !withinBudget()) continue;
+    if (d.via !== "4090" || !d.record || isArchived(d.record) || !withinBudget()) continue;
     log(`${d.label}: archived in the app; record ${d.record.slug} set to archived`);
     setRecord(d.record.slug, { status: "archived" }, `keeper: ${d.record.slug} archived in the app (4090)`, (current) => !isArchived(current));
   }
