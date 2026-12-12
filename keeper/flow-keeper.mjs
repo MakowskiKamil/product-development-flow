@@ -39,6 +39,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  appSessionIdOfState,
   claudeBin,
   findTranscript,
   guardJob,
@@ -185,7 +186,7 @@ function decide(session, record, roster) {
   const processRunning = pidRunning(session.pid);
   // An unreadable roster (null) counts as holding every session: no resume, no cleanup.
   const held = !processRunning && (roster === null || heldByService(roster, session.id));
-  return { session, record, label, status, via, running: processRunning || held, held, workdir };
+  return { session, record, label, status, via, running: processRunning || held, held, workdir, appSession: appSessionIdOfState(state) };
 }
 
 function updateAllPins(decisions, records) {
@@ -222,7 +223,10 @@ function removeCopy(decision, output) {
 
 function act(d) {
   if (d.status === "archived" && d.running) {
-    log(`${d.label}: ${d.via === "4090" ? "archived in the app" : "record archived"}, stopping its process`);
+    // An archived record says nothing about the app: if its entry stays there, only the
+    // app can archive it, so the line names the id. The keeper itself tells nobody.
+    const inApp = d.appSession ? `app session ${d.appSession} needs archiving in the app` : "app session id unknown";
+    log(`${d.label}: ${d.via === "4090" ? "archived in the app, stopping its process" : `record archived, stopping its process; ${inApp}`}`);
     if (DRY_RUN) return;
     // Only the job that still holds this session (it may have moved, or been reused).
     const target = guardJob(d.session.id, d.session.sessionId);

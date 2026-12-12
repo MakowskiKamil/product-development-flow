@@ -38,6 +38,9 @@
 // FAKE_CLAUDE_RM_COMMITS=1  `rm` first makes an empty local commit in the job's worktree.
 //   Both run before FAKE_CLAUDE_RM_KEEPS_WORKTREE is read.
 // FAKE_CLAUDE_STOP_FAILS=1  `stop` prints an error and exits 1
+// FAKE_CLAUDE_NO_BRIDGE=1  state.json without bridgeSessionId (the app session id, which
+//   real claude writes for every Remote Control session)
+// `stop` logs stateHead: the last commit of the state dir (FLOW_STATE) when it ran.
 //
 // For the keeper:
 // `agents --json --all` lists every job folder as a background session; the pid comes
@@ -84,7 +87,19 @@ function newJob(name, worktreePath, slug) {
     respawnFlags: argv,
     createdAt: new Date().toISOString(),
   };
+  if (!process.env.FAKE_CLAUDE_NO_BRIDGE) state.bridgeSessionId = `cse_${base62(26)}`;
   return { jobId, state };
+}
+
+function base62(length) {
+  const chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+  return Array.from({ length }, () => chars[crypto.randomInt(chars.length)]).join("");
+}
+
+function stateHead() {
+  const dir = process.env.FLOW_STATE;
+  if (!dir || !fs.existsSync(path.join(dir, ".git"))) return undefined;
+  return execFileSync("git", ["log", "-1", "--format=%s"], { cwd: dir, encoding: "utf8" }).trim();
 }
 
 function writeState({ jobId, state }) {
@@ -199,7 +214,7 @@ else if (argv[0] === "agents") {
   agents();
 }
 else if (argv[0] === "stop") {
-  log();
+  log({ stateHead: stateHead() });
   if (process.env.FAKE_CLAUDE_STOP_FAILS) {
     console.error("Error: fake claude stop failed");
     process.exit(1);
