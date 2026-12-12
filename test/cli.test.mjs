@@ -23,7 +23,7 @@ test("no args, --help and unknown command print the command list", (t) => {
   assert.equal(help.status, 0);
   const lines = help.stdout.trim().split("\n");
   assert.equal(lines[0], "usage:");
-  assert.deepEqual(lines.slice(1).map((line) => line.trim().split(" ")[1]), ["init", "spawn", "plan", "phase", "note", "refresh", "tree", "set", "archive"]);
+  assert.deepEqual(lines.slice(1).map((line) => line.trim().split(" ")[1]), ["init", "spawn", "plan", "phase", "note", "refresh", "tree", "set", "archive", "archiver"]);
 
   const none = ctx.run([]);
   assertRefusal(none, { first: /^flow: no command given$/, fix: /commands above/ });
@@ -37,6 +37,50 @@ test("no args, --help and unknown command print the command list", (t) => {
   for (const inherited of ["constructor", "toString", "__proto__"]) {
     assertRefusal(ctx.run([inherited]), { first: new RegExp(`^flow: unknown command "${inherited}"$`) });
   }
+});
+
+// protects: flow archiver <name> stores the name (trimmed) in config.json in one commit and keeps defaultPlaybook; flow archiver prints it, and "no archiver configured" before any was set; the same name again makes no commit
+// fails_when: another key of config.json is lost, the name is not committed, or reading changes anything
+// no_claim: that a session of that name exists or runs (flow never checks)
+test("flow archiver sets and prints the archiver's name", (t) => {
+  const ctx = setup(t);
+  ctx.init();
+  const before = ctx.commits().length;
+  const none = ctx.run(["archiver"]);
+  assert.deepEqual(none, { status: 0, stdout: "no archiver configured\n", stderr: "" });
+  assert.equal(ctx.commits().length, before);
+
+  const set = ctx.run(["archiver", "  Archiver "]);
+  assert.deepEqual(set, { status: 0, stdout: "archiver: Archiver\n", stderr: "" });
+  assert.deepEqual(ctx.readJson("config.json"), { defaultPlaybook: "test", archiver: "Archiver" });
+  assert.equal(ctx.commits().length, before + 1);
+  assert.equal(ctx.commits()[0], "archiver: Archiver");
+  assert.equal(ctx.untracked(), "");
+
+  assert.deepEqual(ctx.run(["archiver"]), { status: 0, stdout: "Archiver\n", stderr: "" });
+  assert.equal(ctx.run(["archiver", "Archiver"]).status, 0);
+  assert.equal(ctx.commits().length, before + 1);
+});
+
+// protects: flow archiver refuses an empty or blank name, a newline or control character, a second positional and a config.json that is not JSON, with exit 1 and a fix line, and writes nothing
+// fails_when: a name that would break the one-line hand-off is stored, an unquoted two-word name is cut to its first word, or a broken config.json is overwritten
+// no_claim: —
+test("flow archiver refuses names that cannot be one line", (t) => {
+  const ctx = setup(t);
+  ctx.init();
+  const before = ctx.commits();
+  assertRefusal(ctx.run(["archiver", ""]), { first: /^flow archiver: archiver name "" is empty$/, fix: /flow archiver "<name>"/ });
+  assertRefusal(ctx.run(["archiver", "   "]), { first: /^flow archiver: archiver name " {3}" is empty$/ });
+  assertRefusal(ctx.run(["archiver", "Archiver\nsecond"]), { first: /^flow archiver: archiver name "Archiver\\nsecond" has a newline or control character$/ });
+  assertRefusal(ctx.run(["archiver", "Archi\u001bver"]), { first: /has a newline or control character$/ });
+  assertRefusal(ctx.run(["archiver", "My", "Archiver"]), { first: /^flow archiver: unexpected argument "Archiver"$/, fix: /quote a name/ });
+  assert.deepEqual(ctx.readJson("config.json"), { defaultPlaybook: "test" });
+  assert.deepEqual(ctx.commits(), before);
+
+  const file = path.join(ctx.state, "config.json");
+  fs.writeFileSync(file, "{not json");
+  for (const args of [["archiver"], ["archiver", "Archiver"]]) assertRefusal(ctx.run(args), { first: /^flow archiver: .*config\.json is not valid JSON/ });
+  assert.equal(fs.readFileSync(file, "utf8"), "{not json");
 });
 
 // protects: an unexpected error (not a refusal) keeps the d5 shape: operation on the first line, fix on the last

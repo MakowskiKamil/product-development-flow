@@ -163,7 +163,7 @@ test("keeper --dry-run prints the decision for each case and changes nothing", (
   assertLine(lines, /a0000003 \(gone4090\): archived in the app, stopping its process$/);
   assertLine(lines, /a0000003: archived in the app, unpinned$/);
   // record archived without 4090: stop, unpin, no resume
-  assertLine(lines, /a0000004 \(rec-archived\): record archived, stopping its process$/);
+  assertLine(lines, /a0000004 \(rec-archived\): record archived, stopping its process; app session cse_a0000004 needs archiving in the app$/);
   assertLine(lines, /a0000004: record archived, unpinned$/);
   assert.ok(!lines.some((line) => /a0000004.*starting it again/.test(line)));
   // roster-held: skipped, not started
@@ -187,6 +187,44 @@ test("keeper --dry-run prints the decision for each case and changes nothing", (
   assert.deepEqual(w.commits(), commitsBefore);
   for (const slug of ["clean", "dirty", "unpushed"]) assert.ok(w.worktreeExists(slug));
   assert.equal(w.recordOf("gone4090").status, "running");
+});
+
+// protects: when the keeper stops a process because the record is archived, its line names the app session id from the job's state.json, or says it is unknown; the 4090 line stays as it was, also on a later run, when the record says archived too; the keeper writes no appSessionId into the record
+// fails_when: the id is missing from the line or wrong, a job without one breaks the run, the 4090 line changes or a later run says that entry needs archiving (or sets its record again), or the dry run prints another line or stops anything
+// no_claim: that anyone archives the entry in the app (the keeper only logs)
+test("keeper names the app session of an archived record it stops", (t) => {
+  const w = world(t);
+  const known = w.job({ id: "a0000001", slug: "known", pid: ALIVE });
+  w.record("known", { jobId: known.id, sessionId: known.sessionId, status: "archived" });
+  // What a job looks like with FAKE_CLAUDE_NO_BRIDGE=1: no bridgeSessionId.
+  const unknown = w.job({ id: "a0000002", slug: "unknown", pid: ALIVE, bridge: false });
+  w.record("unknown", { jobId: unknown.id, sessionId: unknown.sessionId, status: "archived" });
+  const inApp = w.job({ id: "a0000003", slug: "in-app", pid: ALIVE, events: [ACTIVE, ARCHIVED] });
+  w.record("in-app", { jobId: inApp.id, sessionId: inApp.sessionId });
+  const expected = [
+    /^a0000001 \(known\): record archived, stopping its process; app session cse_a0000001 needs archiving in the app$/,
+    /^a0000002 \(unknown\): record archived, stopping its process; app session id unknown$/,
+    /^a0000003 \(in-app\): archived in the app, stopping its process$/,
+  ];
+  const stops = () => w.calls().filter((argv) => argv[0] === "stop").map((argv) => argv[1]).sort();
+
+  const dry = w.keeper(["--dry-run"]);
+  assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+  for (const pattern of expected) assertLine(logLines(dry.stdout).map((line) => line.replace(/^\(dry run\) /, "")), pattern);
+  assert.deepEqual(stops(), []);
+
+  const real = w.keeper();
+  assert.equal(real.status, 0, real.stdout + real.stderr);
+  for (const pattern of expected) assertLine(logLines(real.stdout), pattern);
+  assert.deepEqual(stops(), [known.id, unknown.id, inApp.id]);
+
+  // The processes still run (this test's pid): the first run set in-app's record to archived.
+  assert.equal(w.recordOf("in-app").status, "archived");
+  const later = w.keeper();
+  assert.equal(later.status, 0, later.stdout + later.stderr);
+  for (const pattern of expected) assertLine(logLines(later.stdout), pattern);
+  assert.doesNotMatch(later.stdout, /set to archived/);
+  for (const slug of ["known", "unknown", "in-app"]) assert.equal(Object.hasOwn(w.recordOf(slug), "appSessionId"), false);
 });
 
 // protects: a real run acts on each case: pins, bare resume, stop, record archived, cleanup, cleanedAt, orphan alert once; record-less sessions get the old rules only

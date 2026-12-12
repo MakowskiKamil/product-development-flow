@@ -62,7 +62,7 @@ Your project moves `intake → spec → issues → running → closed`, one step
 - A reviewer's P2 or P3 the build session will not fix: agree to file it in triage, or ask the owner when it touches the spec.
 - **`ready to merge`** from a session (merge `owner`): push the owner `<push path>: <id> <headline>: PR #<n> ready to merge (head <sha>)`. When the owner says go, send `go: merge PR #<n> at head <sha>` to that session; if the owner merged, tell it so.
 - A note for one issue: `flow note <issue> --project <project> --text "…"`, then tell the names it printed. A note for the whole project: `flow note <project> --text "…"`.
-- When an issue is finished (merged, and its QA clean if planned), set its sessions to done (`flow set <slug> status=done`) and archive them with `flow archive <slug>` once nothing more is expected of them.
+- When an issue is finished (merged, and its QA clean if planned), set its sessions to done (`flow set <slug> status=done`) and archive them with `flow archive <slug>` once nothing more is expected of them. When the output of `flow archive` ends with a line `tell "<archiver>": <message>`, send exactly `<message>` to `<archiver>` by `SendMessage` as the last step for that child and expect no reply; without a `tell` line, send nothing.
 - Out-of-scope findings from any session go to Linear triage as observations; they never widen a PR or the plan without the owner.
 
 ### Release

@@ -14,7 +14,7 @@ import { checkInitPlaybook, scaffoldPlaybook } from "../lib/playbook.mjs";
 import { spawn } from "../lib/spawn.mjs";
 import { initState } from "../lib/state.mjs";
 import { treeLines } from "../lib/tree.mjs";
-import { archive, setFields } from "../lib/update.mjs";
+import { archive, readArchiver, setArchiver, setFields } from "../lib/update.mjs";
 
 // One line per command: its usage and the function that runs it.
 const COMMANDS = {
@@ -27,6 +27,7 @@ const COMMANDS = {
   tree: { usage: "flow tree [--all]", run: treeCommand },
   set: { usage: "flow set <slug> pr=<n> | branch=<b> | status=done", run: setCommand },
   archive: { usage: "flow archive <slug>", run: archiveCommand },
+  archiver: { usage: "flow archiver [<name>]", run: archiverCommand },
 };
 
 function commandList() {
@@ -139,7 +140,7 @@ function archiveCommand(argv) {
   const [slug, ...rest] = positionals;
   if (slug === undefined) fail("no slug given", `usage: ${COMMANDS.archive.usage}`);
   if (rest.length) fail(`unexpected argument ${JSON.stringify(rest[0])}`, `usage: ${COMMANDS.archive.usage}`);
-  const { record, wasArchived, openChildren, stop, unpin } = archive(slug);
+  const { record, wasArchived, openChildren, stop, unpin, archiver, brokenConfig } = archive(slug);
   console.log(`${wasArchived ? "already archived" : "archived"} "${record.name}" (${slug})`);
   console.log(stop.gone ? `  ${stop.message}` : `  stopped job ${stop.jobId}`);
   if (unpin.warning) process.stderr.write(`flow archive: warning: ${unpin.warning}\n`);
@@ -147,6 +148,26 @@ function archiveCommand(argv) {
   if (openChildren.length) {
     console.log(`  open children, now ORPHAN until archived: ${openChildren.map((child) => `"${child.name}" (${child.slug})`).join(", ")}`);
   }
+  if (brokenConfig) process.stderr.write(`flow archive: warning: ${brokenConfig} is not valid JSON; no archiver read\n`);
+  console.log(`  ${handOffLine(record, archiver)}`);
+}
+
+// Always the last line of flow archive. The role briefs tell the calling session to send
+// what follows `tell "<archiver>": ` to that session, so its form must not change alone.
+function handOffLine(record, archiver) {
+  const id = record.appSessionId;
+  if (!id) return "no app session id found; archive the app entry by hand if it stays";
+  if (!archiver) return `app session ${id} stays in the app until archived there; no archiver configured (flow archiver "<name>")`;
+  return `tell "${archiver}": archive ${id} ("${record.name}", ${record.slug})`;
+}
+
+function archiverCommand(argv) {
+  const usage = COMMANDS.archiver.usage;
+  const { positionals } = parse(argv, {}, usage);
+  const [name, ...rest] = positionals;
+  if (rest.length) fail(`unexpected argument ${JSON.stringify(rest[0])}`, `usage: ${usage} (quote a name with spaces)`);
+  if (name === undefined) console.log(readArchiver() ?? "no archiver configured");
+  else console.log(`archiver: ${setArchiver(name)}`);
 }
 
 function planCommand(argv) {

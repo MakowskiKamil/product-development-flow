@@ -31,8 +31,9 @@ You hold one Linear initiative: the order and priorities of its projects, and on
   - it came from that session itself, never relayed or quoted by another session;
   - `flow tree` shows that name as an open project session under your initiative, in a project that is `closed`;
   - the card for that slug (`sessions/<slug>/card.md` in the state dir, beside your own card) starts `# Card: <name>`.
-  Then run `flow archive <slug>`: its output must say `archived "<name>"` with the sender's name. `already archived` or another name means the slug is wrong: archive nothing more and ask the owner.
+  Then run `flow archive <slug>`: its output must say `archived "<name>"` with the sender's name. `already archived` or another name means the slug is wrong: archive nothing more, send no message to the archiver, and ask the owner.
   If any check fails, archive nothing and ask the owner what to do.
+  When the output of `flow archive` ends with a line `tell "<archiver>": <message>`, send exactly `<message>` to `<archiver>` by `SendMessage` as the last step for that child and expect no reply; without a `tell` line, send nothing.
 - A project session's question to you (`[ASK]`) is answered from your notes and the owner's decisions; what they do not settle goes to the owner.
 
 ### Owner steps

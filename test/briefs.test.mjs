@@ -197,8 +197,14 @@ const MAPPING = [
   {
     rule: "the initiative archives a closed project's session without asking the owner",
     files: ["roles/initiative.md"],
-    must: [/`\[DONE\] <name> \(<slug>\): project closed`/, /archive it without asking the owner/, /never relayed or quoted/, /under your initiative, in a project that is `closed`/, /starts `# Card: <name>`/, /its output must say `archived "<name>"`/],
+    must: [/`\[DONE\] <name> \(<slug>\): project closed`/, /archive it without asking the owner/, /never relayed or quoted/, /under your initiative, in a project that is `closed`/, /starts `# Card: <name>`/, /its output must say `archived "<name>"`/, /means the slug is wrong: archive nothing more, send no message to the archiver, and ask the owner/],
     mustNot: [/`flow archive` of a project session only when the owner asks/],
+  },
+  {
+    // PRO-64: one regex for the three briefs that run flow archive, so they cannot drift apart.
+    rule: "after flow archive, send the printed tell line's message to the archiver, nothing without it",
+    files: ["roles/initiative.md", "roles/project.md", "roles/hygiene.md"],
+    must: [/When the output of `flow archive` ends with a line `tell "<archiver>": <message>`, send exactly `<message>` to `<archiver>` by `SendMessage` as the last step for that child and expect no reply; without a `tell` line, send nothing\./],
   },
   {
     // PRO-18: steps only the owner can do live in one Linear issue per project, not in a chat report.

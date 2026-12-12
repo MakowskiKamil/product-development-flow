@@ -39,6 +39,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  appSessionIdOfState,
   claudeBin,
   findTranscript,
   guardJob,
@@ -174,7 +175,9 @@ function decide(session, record, roster) {
   let via = transcriptStatus === "archived" ? "4090" : null;
   if (record && isArchived(record)) {
     status = "archived";
-    via = "record";
+    // The 4090 notice stays the reason once its record says archived too: the app already
+    // archived that entry, so a later run must not say it still needs archiving.
+    via ??= "record";
   }
   if (status === null) {
     log(`${label}: no Remote Control event in its transcript; left alone`);
@@ -185,7 +188,7 @@ function decide(session, record, roster) {
   const processRunning = pidRunning(session.pid);
   // An unreadable roster (null) counts as holding every session: no resume, no cleanup.
   const held = !processRunning && (roster === null || heldByService(roster, session.id));
-  return { session, record, label, status, via, running: processRunning || held, held, workdir };
+  return { session, record, label, status, via, running: processRunning || held, held, workdir, appSession: appSessionIdOfState(state) };
 }
 
 function updateAllPins(decisions, records) {
@@ -222,7 +225,10 @@ function removeCopy(decision, output) {
 
 function act(d) {
   if (d.status === "archived" && d.running) {
-    log(`${d.label}: ${d.via === "4090" ? "archived in the app" : "record archived"}, stopping its process`);
+    // An archived record says nothing about the app: if its entry stays there, only the
+    // app can archive it, so the line names the id. The keeper itself tells nobody.
+    const inApp = d.appSession ? `app session ${d.appSession} needs archiving in the app` : "app session id unknown";
+    log(`${d.label}: ${d.via === "4090" ? "archived in the app, stopping its process" : `record archived, stopping its process; ${inApp}`}`);
     if (DRY_RUN) return;
     // Only the job that still holds this session (it may have moved, or been reused).
     const target = guardJob(d.session.id, d.session.sessionId);
@@ -785,7 +791,7 @@ function run() {
 
   // A 4090 notice archives the record first, so pins, cleanup and orphans see it.
   for (const d of decisions) {
-    if (d.via !== "4090" || !d.record || !withinBudget()) continue;
+    if (d.via !== "4090" || !d.record || isArchived(d.record) || !withinBudget()) continue;
     log(`${d.label}: archived in the app; record ${d.record.slug} set to archived`);
     setRecord(d.record.slug, { status: "archived" }, `keeper: ${d.record.slug} archived in the app (4090)`, (current) => !isArchived(current));
   }

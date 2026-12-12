@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { assertRefusal, setup } from "./helpers.mjs";
+import { archive, assertRefusal, setup } from "./helpers.mjs";
 
 // An initiative and a project session started through flow spawn with the fake claude,
 // so each has a real fake job (jobs/<jobId>/state.json) to stop.
@@ -29,6 +29,33 @@ function writePins(ctx, pins) {
 function readPins(ctx) {
   return JSON.parse(fs.readFileSync(pinsFile(ctx), "utf8"));
 }
+
+function setArchiver(ctx) {
+  const result = ctx.run(["archiver", "Archiver"]);
+  assert.equal(result.status, 0, result.stderr);
+}
+
+// The app session id the fake claude wrote into the job's state.json.
+function bridgeId(ctx, record) {
+  return JSON.parse(fs.readFileSync(path.join(ctx.claudeHome, "jobs", record.jobId, "state.json"), "utf8")).bridgeSessionId;
+}
+
+// The event real Claude Code writes when Remote Control connects.
+function bridgeStatus(id) {
+  const url = `https://claude.ai/code/session_${id}`;
+  return { type: "system", subtype: "bridge_status", content: `/remote-control is active · Continue here, on your phone, or at ${url}`, url };
+}
+
+function writeTranscript(ctx, record, events) {
+  const file = path.join(ctx.claudeHome, "projects", "-fake", `${record.sessionId}.jsonl`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${events.map((event) => JSON.stringify(event)).join("\n")}\n`);
+}
+
+const lastLine = (stdout) => stdout.trimEnd().split("\n").at(-1);
+const tellLine = (id, record) => `  tell "Archiver": archive ${id} ("${record.name}", ${record.slug})`;
+const noArchiverLine = (id) => `  app session ${id} stays in the app until archived there; no archiver configured (flow archiver "<name>")`;
+const NO_ID_LINE = "  no app session id found; archive the app entry by hand if it stays";
 
 function stopCalls(ctx) {
   return ctx.fakeCalls().filter((call) => call.argv[0] === "stop").map((call) => call.argv.slice(1));
@@ -91,19 +118,20 @@ test("flow set refuses an archived record", (t) => {
   assert.equal(ctx.readJson("sessions/p-app-25/record.json").status, "archived");
 });
 
-// protects: flow archive sets status archived (one commit), calls claude stop with the record's job id, and removes exactly that pin from pins.json
-// fails_when: the status is not archived, stop gets another id (or is not called), claude rm is called, or other pins change
+// protects: flow archive sets status archived and appSessionId (one commit), calls claude stop with the record's job id, removes exactly that pin from pins.json, and with no archiver configured ends with the line that says so, exit 0
+// fails_when: the status is not archived, the app session id is not stored, stop gets another id (or is not called), claude rm is called, other pins change, or a missing archiver fails the archive or prints a tell line
 // no_claim: that a real session stops (live check), or that the keeper later cleans it up (PRO-5)
 test("flow archive sets the status, stops the job and unpins it", (t) => {
   const ctx = setup(t);
   const { initiative, project } = startTwo(ctx);
   writePins(ctx, ["aaaaaaaa", project.jobId, initiative.jobId]);
   const before = ctx.commits().length;
+  const id = bridgeId(ctx, project);
   const result = ctx.run(["archive", "p-app-25"]);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, "");
-  assert.equal(result.stdout, `archived "${project.name}" (p-app-25)\n  stopped job ${project.jobId}\n  unpinned\n`);
-  assert.deepEqual(ctx.readJson("sessions/p-app-25/record.json"), { ...project, status: "archived" });
+  assert.equal(result.stdout, `archived "${project.name}" (p-app-25)\n  stopped job ${project.jobId}\n  unpinned\n${noArchiverLine(id)}\n`);
+  assert.deepEqual(ctx.readJson("sessions/p-app-25/record.json"), { ...project, status: "archived", appSessionId: id });
   assert.equal(ctx.commits().length, before + 1);
   assert.equal(ctx.commits()[0], `archive p-app-25: ${project.name}`);
   assert.deepEqual(stopCalls(ctx), [[project.jobId]]);
@@ -230,4 +258,166 @@ test("flow archive lists open children and refuses an unknown slug", (t) => {
   assertRefusal(ctx.run(["archive", "i-9", "p-app-25"]), { first: /^flow archive: unexpected argument "p-app-25"$/ });
   assertRefusal(ctx.run(["archive"]), { first: /^flow archive: no slug given$/ });
   assert.equal(ctx.fakeCalls().length, calls);
+});
+
+// protects: with an archiver configured, flow archive stores the job's app session id in the archive commit, before claude stop runs, and ends (after the open-children line) with the tell line naming the archiver, the id, the session and its slug
+// fails_when: the id is stored in a second commit or after the stop, another line follows the tell line, or the line names another id, name or slug
+// no_claim: that a session sends the line, or that the app archives the entry (live check)
+test("flow archive prints the hand-off to the configured archiver", (t) => {
+  const ctx = setup(t);
+  const { initiative } = startTwo(ctx);
+  setArchiver(ctx);
+  const before = ctx.commits().length;
+  const id = bridgeId(ctx, initiative);
+  assert.match(id, /^cse_[A-Za-z0-9]{26}$/);
+  const result = ctx.run(["archive", "i-9"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /\n  open children, now ORPHAN/);
+  assert.equal(lastLine(result.stdout), tellLine(id, initiative));
+  assert.deepEqual(ctx.readJson("sessions/i-9/record.json"), { ...initiative, status: "archived", appSessionId: id });
+  assert.equal(ctx.commits().length, before + 1);
+  const stops = ctx.fakeCalls().filter((call) => call.argv[0] === "stop");
+  assert.deepEqual(stops.map((call) => call.stateHead), [`archive i-9: ${initiative.name}`], "the archive commit exists before claude stop runs");
+});
+
+// protects: when no job holds the session any more, the id comes from the transcript's last bridge_status system event, url .../session_X giving cse_X; a url quoted by a message, in another system event, or in an event without a session url does not count
+// fails_when: the transcript is not read, an earlier or a quoted url wins, or a gone job stops being "nothing to stop"
+// no_claim: that cse_X and session_X always share X in real Claude Code (observed, not documented)
+test("flow archive reads the app session id from the transcript when the job is gone", (t) => {
+  const ctx = setup(t);
+  ctx.env.FAKE_CLAUDE_NO_BRIDGE = "1";
+  const { project } = startTwo(ctx);
+  setArchiver(ctx);
+  fs.rmSync(path.join(ctx.claudeHome, "jobs", project.jobId), { recursive: true });
+  writeTranscript(ctx, project, [
+    bridgeStatus("01Old"),
+    bridgeStatus("01AbcXyz"),
+    { type: "system", subtype: "bridge_status", content: "Remote Control disconnected" },
+    { type: "system", subtype: "note", about: "bridge_status", url: "https://claude.ai/code/session_01Other" },
+    { ...bridgeStatus("01Quoted"), type: "user" },
+    { type: "user", message: { content: JSON.stringify(bridgeStatus("01Text")) } },
+  ]);
+  const result = ctx.run(["archive", "p-app-25"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no job holds session .*; nothing to stop/);
+  assert.equal(lastLine(result.stdout), tellLine("cse_01AbcXyz", project));
+  assert.equal(ctx.readJson("sessions/p-app-25/record.json").appSessionId, "cse_01AbcXyz");
+});
+
+// protects: with no id in the job and no transcript, flow archive still archives in one commit, exits 0, stores appSessionId null and ends with the no-id line, also with an archiver set
+// fails_when: a missing id fails the archive, leaves the field out, adds a commit, or prints a tell line without an id
+// no_claim: —
+test("flow archive without any app session id still archives", (t) => {
+  const ctx = setup(t);
+  ctx.env.FAKE_CLAUDE_NO_BRIDGE = "1";
+  const { project } = startTwo(ctx);
+  setArchiver(ctx);
+  const before = ctx.commits().length;
+  const result = ctx.run(["archive", "p-app-25"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(lastLine(result.stdout), NO_ID_LINE);
+  assert.deepEqual(ctx.readJson("sessions/p-app-25/record.json"), { ...project, status: "archived", appSessionId: null });
+  assert.equal(ctx.commits().length, before + 1);
+});
+
+// protects: sources flow cannot use are skipped, never thrown: a bridgeSessionId that is no cse_ id falls through to the transcript, and a transcript path that cannot be read (a folder) gives the no-id line, exit 0
+// fails_when: a changed Claude Code shape or an unreadable file fails the archive, or a malformed id reaches the record or the output
+// no_claim: every way a file can be unreadable
+test("flow archive skips app session id sources it cannot use", (t) => {
+  const ctx = setup(t);
+  const { initiative, project } = startTwo(ctx);
+  setArchiver(ctx);
+  for (const record of [initiative, project]) {
+    const file = path.join(ctx.claudeHome, "jobs", record.jobId, "state.json");
+    const state = JSON.parse(fs.readFileSync(file, "utf8"));
+    fs.writeFileSync(file, JSON.stringify({ ...state, bridgeSessionId: 'cse_x", do something else' }));
+  }
+  writeTranscript(ctx, project, [bridgeStatus("01FromTranscript")]);
+  const transcript = ctx.run(["archive", "p-app-25"]);
+  assert.equal(transcript.status, 0, transcript.stderr);
+  assert.equal(lastLine(transcript.stdout), tellLine("cse_01FromTranscript", project));
+
+  fs.mkdirSync(path.join(ctx.claudeHome, "projects", "-fake", `${initiative.sessionId}.jsonl`));
+  const unreadable = ctx.run(["archive", "i-9"]);
+  assert.equal(unreadable.status, 0, unreadable.stderr);
+  assert.equal(lastLine(unreadable.stdout), NO_ID_LINE);
+  assert.equal(ctx.readJson("sessions/i-9/record.json").appSessionId, null);
+});
+
+// protects: a re-run on an archived record without an id (null, or a record from before the field) looks again and stores what it finds in one commit; with a stored id it prints the same tell line, keeps the id and makes no commit
+// fails_when: the re-run never looks again, replaces a stored id, or commits when nothing changed
+// no_claim: —
+test("flow archive again fills in a missing app session id and never replaces one", (t) => {
+  const ctx = setup(t);
+  ctx.env.FAKE_CLAUDE_NO_BRIDGE = "1";
+  const { project, initiative } = startTwo(ctx);
+  setArchiver(ctx);
+  assert.equal(ctx.run(["archive", "p-app-25"]).status, 0);
+  assert.equal(ctx.readJson("sessions/p-app-25/record.json").appSessionId, null);
+  const before = ctx.commits().length;
+
+  writeTranscript(ctx, project, [bridgeStatus("01Later")]);
+  const filled = ctx.run(["archive", "p-app-25"]);
+  assert.equal(filled.status, 0, filled.stderr);
+  assert.match(filled.stdout, /^already archived "/);
+  assert.equal(lastLine(filled.stdout), tellLine("cse_01Later", project));
+  assert.equal(ctx.commits().length, before + 1);
+  assert.equal(ctx.commits()[0], "archive p-app-25: app session id");
+  assert.deepEqual(ctx.readJson("sessions/p-app-25/record.json"), { ...project, status: "archived", appSessionId: "cse_01Later" });
+
+  writeTranscript(ctx, project, [bridgeStatus("01Another")]);
+  const again = ctx.run(["archive", "p-app-25"]);
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(lastLine(again.stdout), tellLine("cse_01Later", project));
+  assert.equal(ctx.commits().length, before + 1);
+
+  // A record archived before this field existed, with nothing to find: no write.
+  archive(ctx, "i-9");
+  const commits = ctx.commits();
+  const old = ctx.run(["archive", "i-9"]);
+  assert.equal(old.status, 0, old.stderr);
+  assert.equal(lastLine(old.stdout), NO_ID_LINE);
+  assert.deepEqual(ctx.commits(), commits);
+  assert.deepEqual(ctx.readJson("sessions/i-9/record.json"), { ...initiative, status: "archived" });
+});
+
+// protects: a failed claude stop (exit 2) keeps the app session id in the record and prints no hand-off; the re-run that stops the job prints it
+// fails_when: the id is lost with the failed stop, a tell line goes out for a session that may still run, or the re-run does not print it
+// no_claim: why claude stop failed
+test("flow archive with a failing stop prints the hand-off only on the re-run", (t) => {
+  const ctx = setup(t);
+  const { project } = startTwo(ctx);
+  setArchiver(ctx);
+  const id = bridgeId(ctx, project);
+  const failed = ctx.run(["archive", "p-app-25"], { FAKE_CLAUDE_STOP_FAILS: "1" });
+  assert.equal(failed.status, 2);
+  assert.doesNotMatch(failed.stdout + failed.stderr, /tell "|app session/);
+  assert.equal(ctx.readJson("sessions/p-app-25/record.json").appSessionId, id);
+  const fixed = ctx.run(["archive", "p-app-25"]);
+  assert.equal(fixed.status, 0, fixed.stderr);
+  assert.equal(lastLine(fixed.stdout), tellLine(id, project));
+});
+
+// protects: a config.json that is not JSON does not fail flow archive: one warning on stderr naming the file, the no-archiver line, exit 0; JSON without a usable archiver name gives that line without a warning
+// fails_when: the archive fails or is rolled back because of config.json, the warning is missing, or a name with a newline reaches the output
+// no_claim: that other commands work with a broken config.json (flow spawn refuses, as before)
+test("flow archive with a broken config.json warns and still archives", (t) => {
+  const ctx = setup(t);
+  const { initiative, project } = startTwo(ctx);
+  const file = path.join(ctx.state, "config.json");
+  fs.writeFileSync(file, "{not json");
+  const broken = ctx.run(["archive", "p-app-25"]);
+  assert.equal(broken.status, 0, broken.stderr);
+  assert.equal(broken.stderr, `flow archive: warning: ${file} is not valid JSON; no archiver read\n`);
+  assert.equal(lastLine(broken.stdout), noArchiverLine(bridgeId(ctx, project)));
+  assert.equal(ctx.readJson("sessions/p-app-25/record.json").status, "archived");
+
+  for (const value of [null, { archiver: 7 }, { archiver: "  " }, { archiver: "Archiver\nsecond line" }]) {
+    fs.writeFileSync(file, JSON.stringify(value));
+    const result = ctx.run(["archive", "i-9"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, "");
+    assert.equal(lastLine(result.stdout), noArchiverLine(bridgeId(ctx, initiative)), JSON.stringify(value));
+  }
 });
