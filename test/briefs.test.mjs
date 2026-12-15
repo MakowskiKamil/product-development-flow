@@ -347,7 +347,7 @@ const MAPPING = [
       /gh run list --commit <sha> --branch <release branch> --workflow <workflow file> --event push --json databaseId,status,conclusion,createdAt/, /The newest completed run decides/, /every job that ran must be success; a job the workflow skipped does not count/,
       /`git merge-base --all origin\/<target branch> <sha>`/, /`git diff --quiet <base> origin\/<target branch>`/, /Any other exit code, or no base, is a failed command/,
       /`bash \$CLAUDE_JOB_DIR\/tmp\/ci-wait\.sh <n> 5`/, /where a guard or a branch rule refuses a merge while a check is pending, one short wait first/, /never `--watch`/, /a check on the PR that already failed on that commit/,
-      /The merge of the release record or docs PR ends the release: do not wait for the run on `<target branch>` after it/,
+      /The merge of the release record or docs PR ends the release: do not wait for the run on the branch it merged into/, /the loop going on until the newest completed run it lists is not `cancelled` .*The bound stays at 60 polls/,
     ],
     mustNot: [/gh pr checks .*--watch/],
   },
