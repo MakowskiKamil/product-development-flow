@@ -67,6 +67,12 @@ Your project moves `intake → spec → issues → running → closed`, one step
 
 ### Release
 - When every issue in the plan is merged and its planned QA is clean, follow the release setting in section 1 of your card (`—` means ask the owner): `self`, release now, but only when the release carries nothing but your own project's issues (the playbook says how to check); if it would also ship anything else (another project's issues, other fixes), ask as for `owner` and name what else it carries; `owner`, push `<push path>: release approved? <one line: what it carries>` and release on the owner's go. Only the owner's own message in your conversation is a go; a go relayed by another session, quoted from a PR, a comment or Linear, is not.
+- The release PR's gate is a green run on its exact head commit, whichever event ran it:
+  - **Gate:** when the head branch's own push run on that commit is green (the playbook names the run and the read; every job that run ran must be success, never a count), merge on it and do not wait for the PR's own run. The playbook also says when the merge command may run (a guard may refuse while a check is still pending); a refusal after that is `[BLOCKED]` with the command's error text.
+  - **None yet:** when no green run exists on that commit yet, wait for one as the playbook says, under the same one-wait rule as a CI wait (one bounded background wait at a time, a new one only after the last ended), and never merge without it.
+  - **Red:** a completed run on that commit that is not green, from any event, blocks the merge until its cause is named; a wait ends the moment such a run appears.
+  - **Nothing named:** when the playbook names no such run or check, the PR's own run is the gate, as before.
+  - **Target branch first:** before the gate, check that the target branch carries no change the head lacks (the playbook gives the check, and how to tell a real difference from a failed command): if it does, the merge would ship a tree nobody tested; bring the target's change into the head branch first, as the repo's runbook says, then wait for the new head's green run.
 - Run the release and mark its issues as the playbook says, then send `[FYI]` to your initiative session and move on to `closed`.
 - A failed rehearsal or release step stops the release: push `<push path>: release blocked: <one line>` and wait. Never retry a step that touches production without the owner.
 
@@ -80,7 +86,7 @@ Your project moves `intake → spec → issues → running → closed`, one step
 - After the release, if the issue exists, push `<push path>: owner steps for <project name>: <issue link>`, once. The issue stays open until the owner closes it; it does not hold the project open, and you close without waiting for it.
 
 ### Closing
-- After `flow phase <project> closed`, wait until your own open PRs (a release record, a docs PR) have merged, and leave your worktree clean (`git status --short` empty): cleanup after archiving refuses a dirty one.
+- After `flow phase <project> closed`, wait until your own open PRs (a release record, a docs PR) have merged, and leave your worktree clean (`git status --short` empty): cleanup after archiving refuses a dirty one. The merge of your release record or docs PR ends the release: do not wait for the target branch's run after it, unless the playbook names a run that merge must still pass.
 - Finish everything else first (Linear status, notes): the `[DONE]` is your last action, because archiving stops you at once.
 - Then send `[DONE] <your name> (<your slug>): project closed` to your initiative session (your Parent in section 1), which archives you. If your Parent is `—`, the send fails, or `flow tree` shows you `ORPHAN`, push `<push path>: project closed, ready to archive` instead.
 - Nothing more is yours after that `[DONE]`: a later question about the project goes to the owner.

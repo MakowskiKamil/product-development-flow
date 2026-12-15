@@ -265,11 +265,91 @@ const MAPPING = [
   },
   {
     // PRO-49 rules 1 and 5: targeted tests locally, the full suite in CI, 2 browser workers.
-    rule: "build runs targeted tests; the full suite only to reproduce CI or when the repo asks; a job that never started blocks; build's own CI paths",
+    // PRO-68 rule 1 (the last eight patterns):
+    // protects: a build session runs each test layer at most once, after its last change to it and not beside another layer; /review, /qa, a mutation check or a last check are no reason to run one again; a further run has a cause the PR body names
+    // fails_when: one of those limits, or the PR body's Test runs list, is dropped from the build brief
+    // no_claim: that a session keeps to it (the measurement after the next releases shows that)
+    rule: "build runs targeted tests, each layer at most once; the full suite only to reproduce CI or when the repo asks; a job that never started blocks; build's own CI paths",
     files: ["roles/build.md"],
-    // The last four: the build-only outcomes (red is fixed here, a moved head blocks, no wait without CI, the pin is what was pushed).
+    // The first six: the build-only outcomes (red is fixed here, a moved head blocks, no wait without CI, the pin is what was pushed).
     must: [
-      /Fix it on your branch, push, and start a new wait/, /Head moved: `\[BLOCKED\]` to your parent/, /a different SHA is a moved head: `\[BLOCKED\]` to your parent/, /a moved head: `\[BLOCKED\]` to your parent, and a new `ready to merge` once the gate is green on the new head/, /A playbook with `CI: none` names no checks: no wait, go straight to the merge rule/, /The SHA you pin is the one you pushed \(`git rev-parse HEAD`\)/,/### Tests you run/, /Run the tests that cover what you changed, picked the way the playbook says/, /The full suite runs in CI on the PR/, /Run the full suite locally only to reproduce a CI failure, or when the repo's own instructions ask for it/, /A CI job that never started .*: `\[BLOCKED\]` to your parent, no merge/, /Local browser tests run with 2 workers/],
+      /Fix it on your branch, push, and start a new wait/, /Head moved: `\[BLOCKED\]` to your parent/, /a different SHA is a moved head: `\[BLOCKED\]` to your parent/, /a moved head: `\[BLOCKED\]` to your parent, and a new `ready to merge` once the gate is green on the new head/, /A playbook with `CI: none` names no checks: no wait, go straight to the merge rule/, /The SHA you pin is the one you pushed \(`git rev-parse HEAD`\)/,/### Tests you run/, /Run the tests that cover what you changed, picked the way the playbook says/, /The full suite runs in CI on the PR/, /Run the full suite locally only to reproduce a CI failure, or when the repo's own instructions ask for it/, /A CI job that never started .*: `\[BLOCKED\]` to your parent, no merge/, /Local browser tests run with 2 workers/,
+      /A targeted run is the test files that cover what you changed, picked by the playbook's selection line, run after the change they cover/, /the same files run again only after another change to what they cover/,
+      /A whole layer \(all unit tests, all browser tests\) runs only when the selection line asks for it .*, once, after your last change to that layer/, /never beside your own run of another layer: start a browser run only after your unit run has ended, unless the playbook says its layers may run side by side/,
+      /`\/review`, `\/qa`, a mutation check or a last check before the PR are no reason to run a layer or a file again/, /A further run has a cause you name in the PR body: a file you changed since that run, or a CI failure to reproduce/,
+      /The PR body lists, under a `## Test runs` heading, every whole-layer run you made and its cause \(or `none`\)/, /CI runs the PR's check set/,
+    ],
+  },
+  {
+    // PRO-68 rule 3: one regex for both merge briefs, so they cannot drift apart.
+    // protects: the playbook may name a second check set for a documentation-only PR; that set, skips included, is the gate, and both Green and Anything else are read against it
+    // fails_when: a merge brief loses the sentence or its Green override, so a suite the workflow skips on purpose blocks the merge
+    // no_claim: which paths count as documentation (the playbook says)
+    rule: "a second check set for a documentation-only PR is its gate, skips included",
+    files: ["roles/build.md", "roles/review.md"],
+    must: [
+      /The playbook may name a second check set for a PR that changes only documentation \(it says which paths count and which checks must be reported skipped\); for such a PR that set, skips included, is the gate/,
+      /Green then means every check of that set in the state the playbook lists for it \(SUCCESS or SKIPPED\), and the Anything-else outcome reads against that set, so a skipped suite the playbook lists is not `\[BLOCKED\]` there/,
+    ],
+  },
+  {
+    // PRO-68 rule 2.
+    // protects: a release PR merges on a green run of its exact head commit, whichever event ran it; no run yet means one bounded wait, a red run blocks, an unnamed run keeps the PR's own run as the gate, and the target branch is checked first
+    // fails_when: one of the five outcomes is dropped, so a session waits for a second run of a green commit, or merges a commit or a tree nobody tested
+    // no_claim: the read and the check themselves (the playbook names them)
+    rule: "the release PR's gate is a green run on its exact head commit",
+    files: ["roles/project.md"],
+    must: [
+      /The release PR's gate is a green run on its exact head commit, whichever event ran it:/,
+      /\*\*Gate:\*\* when the head branch's own push run on that commit is green .*every job that run ran must be success, never a count.*, merge on it and do not wait for the PR's own run/, /a refusal after that is `\[BLOCKED\]` with the command's error text/,
+      /\*\*None yet:\*\* when no green run exists on that commit yet, wait for one as the playbook says, .*one bounded background wait at a time, a new one only after the last ended.*, and never merge without it/,
+      /\*\*Red:\*\* a completed run on that commit that is not green, from any event, blocks the merge until its cause is named; a wait ends the moment such a run appears/,
+      /\*\*Nothing named:\*\* when the playbook names no such run or check, the PR's own run is the gate, as before/,
+      /\*\*Target branch first:\*\* before the gate, check that the target branch carries no change the head lacks \(the playbook gives the check, and how to tell a real difference from a failed command\)/, /bring the target's change into the head branch first, as the repo's runbook says, then wait for the new head's green run/,
+    ],
+  },
+  {
+    // PRO-68 rule 3.
+    // protects: the merge of the release record or docs PR ends the release
+    // fails_when: the closing section sends the session back to waiting for the target branch's run after a docs merge
+    // no_claim: a run the playbook says that merge must still pass
+    rule: "the release record's merge ends the release, no wait for the target branch's run",
+    files: ["roles/project.md"],
+    must: [/The merge of your release record or docs PR ends the release: do not wait for the target branch's run after it, unless the playbook names a run that merge must still pass\./],
+  },
+  {
+    // PRO-68 rule 1 (repo).
+    // protects: the example's selection line carries the once-per-layer limits and the Test runs list a copied playbook starts with
+    // fails_when: the selection line asks for a whole layer without saying once, after the last change and not beside another layer
+    // no_claim: that a given repo's layers cannot run side by side (its copy may say they can)
+    rule: "example build: a whole layer runs once, after the last change to it, not beside another layer",
+    files: ["playbooks/example/build.md"],
+    must: [/A whole layer runs once, after your last change to it, and never beside your own run of another layer \(browser tests after the unit run has ended\), unless this playbook says its layers may run side by side/, /`\/review` and `\/qa` are no reason to run a layer or a file again/, /`## Test runs`/],
+  },
+  {
+    // PRO-68 rule 3 (repo): appended to the CI line, whose first form the row above anchors.
+    // protects: the CI line offers a second form for documentation-only PRs: the paths that count, the read, and the checks that must be skipped
+    // fails_when: the second form is dropped, or leaves the CI line the briefs point at
+    // no_claim: that a repo's workflow skips those checks (its maintainer sets that up)
+    rule: "example common: the CI line's second form for a documentation-only PR",
+    files: ["playbooks/example/common.md"],
+    must: [/^- CI: .*A repo whose CI runs a smaller check set on a PR that changes only documentation names that set here too, with the paths that count \(for example: every changed path is a `\*\.md` file, read with `gh pr diff <n> --name-only`\) and the checks the workflow must report as skipped on such a PR; for such a PR that set, skips included, is the gate\.$/m],
+  },
+  {
+    // PRO-68 rules 2 and 3 (repo).
+    // protects: the example gives the release-run read, the target-branch check and the short wait as placeholders, and says the record's merge ends the release
+    // fails_when: a copied playbook lacks the read or the check, waits with the unbounded --watch, or waits again after the record
+    // no_claim: that the placeholders fit a given repo, or that the commands return what they should there (checked live before a private playbook uses them)
+    rule: "example project: the release run's read and the target-branch check; the record's merge ends the release",
+    files: ["playbooks/example/project.md"],
+    must: [
+      /its gate is the push run of `<release branch>` on the head commit/, /until then the PR's own run is the gate/,
+      /gh run list --commit <sha> --branch <release branch> --workflow <workflow file> --event push --json databaseId,status,conclusion,createdAt/, /The newest completed run decides/, /every job that ran must be success; a job the workflow skipped does not count/,
+      /`git merge-base --all origin\/<target branch> <sha>`/, /`git diff --quiet <base> origin\/<target branch>`/, /Any other exit code, or no base, is a failed command/,
+      /`bash \$CLAUDE_JOB_DIR\/tmp\/ci-wait\.sh <n> 5`/, /where a guard or a branch rule refuses a merge while a check is pending, one short wait first/, /never `--watch`/, /a check on the PR that already failed on that commit/,
+      /The merge of the release record or docs PR ends the release: do not wait for the run on the branch it merged into/, /the loop going on until the newest completed run it lists is not `cancelled` .*The bound stays at 60 polls/,
+    ],
+    mustNot: [/gh pr checks .*--watch/],
   },
   {
     // PRO-49 rule 6: one regex for both briefs, so the two cannot drift apart.
@@ -310,6 +390,15 @@ const MAPPING = [
     must: [/^## What to change$/m, /^1\. \*\*The test command\.\*\*/m, /`Test command: <full command>; one file: <command> <file>`/, /^2\. \*\*The CI checks\.\*\*/m, /list the required checks there by name instead, only checks that run on every PR/, /another check source \(a bot or app status\) or a workflow that can queue \(`concurrency:`\)/, /`CI: none`: sessions then keep the local merge check/, /^3\. \*\*Browser tests\.\*\*/m, /`--workers=2`/],
   },
   {
+    // PRO-68 rules 2 and 3: the maintainer's side of the two optional forms.
+    // protects: the checklist tells a maintainer where the documentation-only check set, the release-run read and the target-branch check go, and that each is optional
+    // fails_when: an option exists in the md files but the checklist does not name it, or reads as required
+    // no_claim: how to write the workflow that skips the jobs
+    rule: "example README: the checklist lines for the documentation-only check set and the release run, each optional",
+    files: ["playbooks/example/README.md"],
+    must: [/^   - \*\*Docs-only PRs \(optional\)\.\*\* .*[Ll]eave out if your repo has no such run/m, /^5\. \*\*The release run \(optional\)\.\*\* .*release-run read.*target-branch check.*[Ll]eave out if your repo has no such run/m, /^6\. \*\*Private names\.\*\*/m],
+  },
+  {
     rule: "sentinel endings replaced by [DONE|FYI] messages to the parent",
     files: ["roles/build.md", "roles/review.md", "roles/qa.md"],
     must: [/\[ASK\|BLOCKED\|DONE\|FYI\] <your name>/],
@@ -333,6 +422,19 @@ test("every mapping-table rule is in its destination file", () => {
       for (const pattern of must) assert.match(text, pattern, `${file} lacks "${rule}": ${pattern}`);
       for (const pattern of mustNot) assert.doesNotMatch(text, pattern, `${file} still has "${rule}": ${pattern}`);
     }
+  }
+});
+
+// protects: PRO-68 acceptance 8: the documentation-only gate stays out of the review steps (roles/review.md, "### Steps" up to "### Merge rule") and out of the QA brief, which keep their full work on every PR
+// fails_when: a later edit moves or copies the second check set into a review step or into roles/qa.md
+// no_claim: that those texts are otherwise unchanged (the PR's diff shows that)
+test("the review steps and the QA brief know no docs-only check set", () => {
+  const review = read("roles/review.md");
+  const start = review.indexOf("### Steps");
+  const end = review.indexOf("### Merge rule");
+  assert.ok(start !== -1 && end > start, "roles/review.md has no Steps section before its Merge rule");
+  for (const [file, text] of [["roles/review.md, Steps", review.slice(start, end)], ["roles/qa.md", read("roles/qa.md")]]) {
+    for (const pattern of [/docs-only/i, /check set/i]) assert.doesNotMatch(text, pattern, `${file} names ${pattern}`);
   }
 });
 

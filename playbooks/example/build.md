@@ -8,7 +8,7 @@ A change is not done, committed or reported as finished until all of these ran:
 3. `/qa` on what the change does: a page at the widths the QA playbook names, a command or an API route as a caller uses it.
 4. Each acceptance criterion of the issue has a test, or a reported live check (the command and its observed output).
 
-Which tests cover your change, in this order: the tests you added or changed; the tests of the source files you changed; the tests the acceptance criteria name; the whole layer (all unit tests, or all browser tests) when you changed a shared module, a config or a test helper that layer reaches. When no test covers the change (text no test reads, a comment), run nothing locally and say so in the PR body: CI runs the full suite.
+Which tests cover your change, in this order: the tests you added or changed; the tests of the source files you changed; the tests the acceptance criteria name; the whole layer (all unit tests, or all browser tests) when you changed a shared module, a config or a test helper that layer reaches. A whole layer runs once, after your last change to it, and never beside your own run of another layer (browser tests after the unit run has ended), unless this playbook says its layers may run side by side. `/review` and `/qa` are no reason to run a layer or a file again; a further run has a cause the PR body names, and the PR body lists every whole-layer run and its cause under `## Test runs` (or `none`). When no test covers the change (text no test reads, a comment), run nothing locally and say so in the PR body: CI runs the full suite.
 
 Every test states its card in a comment directly above it: `protects / fails_when / no_claim`.
 
