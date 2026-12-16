@@ -188,6 +188,7 @@ Then edit `~/.product-dev-flow/playbooks/<name>/config.json`: set `repo`, `linea
 | `flow set <slug> pr=<n> \| branch=<b> \| status=done` | Updates the session's record (one or more pairs) and rebuilds its card. Any other key or value is refused; an archived record no longer changes. |
 | `flow archive <slug>` | Sets the record to `archived`, runs `claude stop` on its job and unpins it; the keeper cleans up the worktree later. Running it again repeats stop and unpin. A failing `claude stop` exits 2 with the record archived; a job folder that no longer holds the session is neither stopped nor unpinned (exit 1); a held `pins.json.lock` leaves the pin and warns. The session's app session id (`cse_…`) goes into the record as `appSessionId`, and the last line on exit 0 says what is left to do in the Claude app ([Archiver](#archiver)). |
 | `flow archiver [<name>]` | Stores the name of your archiver session in the state dir's `config.json`, for every repo on this Mac; without a name, prints it, or `no archiver configured`. An empty name, or one with a newline or control character, is refused. To remove it, delete the `archiver` key from `config.json` by hand. |
+| `flow load sample \| plist \| install` | The machine load log ([Load log](#load-log)): `sample` appends one line to this month's CSV file, `plist` prints the LaunchAgent that does so every five minutes, `install` prints the lines that install it. Nothing is installed for you. A summary of a period comes with the next issue; until then any other word is refused. |
 
 `flow --help` lists the commands. Exit codes: 0 done, 1 refused or invalid, 2 claude failed. Every refusal prints what was wrong on its first stderr line and `fix: …` on its last.
 
@@ -275,14 +276,39 @@ node keeper/flow-keeper.mjs --plist                       # print the rendered L
 
 `--install` and `--plist` run only from your clone; from a session worktree under `.claude/worktrees/` they refuse, because that worktree is removed once its session is archived. The plist runs node through a login shell (sessions it resumes get a terminal's environment) with absolute paths for node, claude (`FLOW_CLAUDE`) and git (`FLOW_GIT`). A run starts no new step after 120 s (`FLOW_KEEPER_BUDGET_MS`); the step under way finishes, so a run that waits on a slow `claude rm` can delay the next run by a few minutes (launchd never starts two at once), and after 3 timeouts in a row that slug is skipped and named. If it cannot read the background service's roster, it starts and cleans nothing that run.
 
+## Load log
+
+`flow load sample` writes down how busy the Mac is: one line in a CSV file, then it exits. A LaunchAgent of its own, `com.product-dev-flow.load`, runs it every five minutes, so a change to how sessions work can be measured against the days before it. It is optional, macOS only, and needs neither Claude Code nor the keeper.
+
+The files are `~/.product-dev-flow/load/<YYYY-MM>.csv`, one per month (UTC), next to the state dir and not in it: the state dir commits every write. `FLOW_LOAD` names another directory. A line is about 80 bytes, a month under 1 MB; nothing in `flow` or the keeper deletes a file.
+
+| Column | What it holds |
+| -- | -- |
+| `time` | UTC, `YYYY-MM-DDTHH:MM:SSZ` |
+| `load1`, `load5`, `load15` | The load averages. Compare them with the number of cores. |
+| `swapMB` | Swap in use (`sysctl vm.swapusage`). MB is MiB here and below, rounded down. |
+| `freeMB` | Memory macOS can hand out without swapping: free, inactive and speculative pages (`vm_stat`). |
+| `browsers` | Headless and Playwright browser processes, without their helper processes. An idle browser that stays open counts; one WebKit browser is several processes. |
+| `playwright` | `playwright test` main processes, without their workers. |
+| `unitTests` | Other `node` processes that run tests: `--test`, `vitest`, `jest`, `mocha`, or a path with a `test/`, `tests/` or `__tests__/` folder. A vitest run counts each of its forks. A suite started as `node some-script.js` outside such a folder is missed. |
+| `build`, `review`, `qa`, `coord` | `flow` sessions whose record says `running`, by role; `coord` is initiative, project and hygiene. These sessions exist; they are not necessarily testing. |
+
+The counts are processes, not test runs, and a snapshot: a run shorter than five minutes is in one sample or none. `browsers` and `playwright` use the rules of an earlier hand-started sampler, so they compare with its numbers; the other process and session columns and `freeMB` are new. Only counts are written, never a process's command line.
+
+**Install**: from your clone, run `flow load install` and paste the lines it prints one at a time (if `~/Library/LaunchAgents` does not exist yet, `mkdir -p ~/Library/LaunchAgents` first). They write the plist, enable and start the LaunchAgent, check it, and turn it off again. Already installed? Run the turn-off lines first. From a session worktree `install` and `plist` refuse, because that worktree is removed later. `FLOW_STATE` and `FLOW_LOAD` go into the plist when they are set in that shell, as absolute paths.
+
+**When something fails**: a sample that works prints nothing. A reading that fails leaves its cells empty, writes two lines to `~/Library/Logs/flow-load.log` (what failed, `fix: …`), and the rest of the line is still written, exit 0. Only a line that cannot be written is exit 1. The log grows, by about 40 KB a day, only while a reading keeps failing: fix the reading, then empty the log with `: > ~/Library/Logs/flow-load.log`. When a file `has the header of another flow version`, move it aside as the message says; the next sample starts a new one.
+
+**Another interval**: change `SAMPLE_INTERVAL_S` in `lib/load.mjs`, then run the turn-off and install lines again.
+
 ## Layout
 
 ```
 bin/flow.mjs            CLI entry: argument parsing, exit codes
 lib/                    state store and lock, ids and names, records, cards, playbooks, spawn,
-                        the private-terms guard, Claude Code internals
+                        the load log, LaunchAgent helpers, the private-terms guard, Claude Code internals
                         (lib/claudeJobs.mjs is the only reader of ~/.claude)
-templates/              system prompts (issue, coordinator) and the card
+templates/              system prompts (issue, coordinator), the card and the load log's LaunchAgent plist
 roles/<role>.md         role briefs (initiative, project, hygiene, build, review, qa), repo-agnostic
 playbooks/example/      the template playbook flow init --repo copies; your own playbooks live in
                         ~/.product-dev-flow/playbooks/<name>/
@@ -305,6 +331,8 @@ config.json                                     {defaultPlaybook, archiver}
 .lock                                           held while a command writes
 ```
 
+Next to the state dir, in no git repo: `~/.product-dev-flow/load/<YYYY-MM>.csv`, the [load log](#load-log).
+
 Cards (`sessions/<slug>/card.md`) have six sections: 1 who you are, 2 role brief (`roles/<role>.md`), 3 playbook (`common.md` + `<role>.md`), 4 notes (the project's, or the initiative's), 5 the plan entry's notes, waits and merge setting (issue sessions only), 6 links (Linear issue, spec, PR). A missing brief or playbook file shows `—`.
 
 ### Environment variables
@@ -312,6 +340,7 @@ Cards (`sessions/<slug>/card.md`) have six sections: 1 who you are, 2 role brief
 | Variable | What it overrides | Default |
 | -- | -- | -- |
 | `FLOW_STATE` | The state dir. | `~/.product-dev-flow/state` |
+| `FLOW_LOAD` | The load log's dir. | `load/` next to the state dir: `~/.product-dev-flow/load` |
 | `FLOW_CLAUDE` | The claude binary (the keeper's plist sets it to an absolute path). | `claude` on `PATH` |
 | `FLOW_CLAUDE_HOME` | Claude Code's home, where jobs, pins and the roster live. | `CLAUDE_CONFIG_DIR`, else `~/.claude` |
 | `FLOW_PLAYBOOKS` | The playbooks dir. Replaces both places playbooks are searched (`~/.product-dev-flow/playbooks/` first, then the clone's `playbooks/`). | unset: both places |
@@ -321,7 +350,7 @@ Cards (`sessions/<slug>/card.md`) have six sections: 1 who you are, 2 role brief
 | `FLOW_PRIVATE_TERMS_FILE` | The private-terms guard's list (see [CONTRIBUTING.md](CONTRIBUTING.md)). | `~/.product-dev-flow/private-terms.txt` |
 | `FLOW_KEEPER_BUDGET_MS` | How long a keeper run may start new steps, in ms (0 or more). | `120000` |
 | `FLOW_KEEPER_RM_TIMEOUT_MS` | How long the keeper's `claude rm` may run, in ms (more than 0). Also the limit for the keeper's `git worktree remove` and its status read of a worktree. The plist sets neither this nor `FLOW_KEEPER_BUDGET_MS`, but it runs the keeper through a login shell, so a value your shell profile exports reaches launchd runs too. A bad value of either stops every run with exit 2. | `120000` |
-| `FLOW_TEST_FAIL` | Tests only: makes a named step fail, to test rollback. Ignored outside `node --test`. | unset |
+| `FLOW_TEST_FAIL` | Tests only: makes a named step fail, to test rollback and failed readings. Ignored outside `node --test`. | unset |
 | `FLOW_UPDATE_FIXTURES` | Tests only: `1` rewrites `test/fixtures/cards/` and fails on purpose. | unset |
 
 Tests set `FLOW_STATE`, `FLOW_CLAUDE`, `FLOW_CLAUDE_HOME`, `FLOW_PLAYBOOKS`, `FLOW_ROLES` and `FLOW_NOW` to temp paths; under `node --test` a missing `FLOW_STATE`, `FLOW_CLAUDE` or `FLOW_CLAUDE_HOME` is refused. Tests of the two playbook directories leave `FLOW_PLAYBOOKS` unset and set `HOME` to a temp path instead (under `node --test`, a `HOME` outside the temp dir without `FLOW_PLAYBOOKS` is refused).
