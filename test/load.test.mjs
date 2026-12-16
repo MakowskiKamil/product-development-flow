@@ -5,9 +5,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { COLUMNS, countProcesses, csvLine, parseSwap, parseVmStat, sample, sessionCounts } from "../lib/load.mjs";
+import { COLUMNS, countProcesses, csvLine, parseLog, parsePeriod, parseSwap, parseVmStat, quantile, sample, sessionCounts } from "../lib/load.mjs";
 import { ROOT, assertRefusal, setup } from "./helpers.mjs";
 
 const HEADER = "time,load1,load5,load15,swapMB,freeMB,browsers,playwright,unitTests,build,review,qa,coord";
@@ -430,15 +431,263 @@ test("flow load install prints the owner's lines and installs nothing", (t) => {
   assert.ok(!fs.existsSync(ctx.load));
 });
 
-// protects: AC10: until the summary exists, flow load without a command, with a period or with a typo is refused with the list of periods and commands; an extra argument is refused too
-// fails_when: one of them exits 0, samples, or leaves the owner without the valid words
-// no_claim: the summary itself (the next issue replaces this refusal)
-test("flow load refuses anything but its three commands", (t) => {
+// --- rule 3: the summary ---------------------------------------------------------------------
+
+const CORES = os.cpus().length; // the summary reads it the same way
+
+// A sample line with quiet values; `cells` replaces some of them.
+function line(time, cells = {}) {
+  return csvLine({ time, load1: "1.00", load5: "1.00", load15: "1.00", swapMB: 100, freeMB: 2000, browsers: 0, playwright: 0, unitTests: 0, build: 0, review: 0, qa: 0, coord: 1, ...cells });
+}
+
+// Writes month files: { "2026-12.csv": [line, …] }, each under our header.
+function writeMonths(ctx, files) {
+  fs.mkdirSync(ctx.load, { recursive: true });
+  for (const [name, lines] of Object.entries(files)) fs.writeFileSync(path.join(ctx.load, name), [HEADER, ...lines, ""].join("\n"));
+}
+
+function summaryOf(ctx, args, env = {}) {
+  const result = ctx.run(["load", ...args], { TZ: "UTC", ...env });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "");
+  return result.stdout.trimEnd().split("\n");
+}
+
+// One day, 2026-12-16 00:02 to 23:57 UTC, 288 samples five minutes apart. Every sample
+// has a rank 0 to 287 and its values follow from it, so a quantile names its rank: with
+// 288 samples the median is rank 144 and p90 is rank 259 (floor(0.9 * 288)).
+// The 144 samples of 08:02 to 19:57 hold the ranks 144 to 287, in scrambled order.
+function dayFixture() {
+  return Array.from({ length: 288 }, (_, index) => {
+    const daytime = index >= 96 && index < 240;
+    const rank = daytime ? 144 + (((index - 96) * 5) % 144) : index < 96 ? index : index - 144;
+    // load1: rank / 100, then a jump for the 23 highest. Rank 264 sits exactly on the core
+    // count (not above it), and the two highest share one value.
+    let load1 = rank / 100;
+    if (rank === 264) load1 = CORES;
+    if (rank > 264) load1 = 100 + Math.min(rank, 286);
+    const time = new Date(Date.UTC(2026, 11, 16, 0, 2 + 5 * index)).toISOString().replace(".000", "");
+    return {
+      time,
+      rank,
+      cells: {
+        load1: load1.toFixed(2),
+        load5: ((287 - rank) / 10).toFixed(2),
+        swapMB: 1000 + rank,
+        freeMB: 5000 - rank,
+        browsers: rank % 10,
+        playwright: rank % 3,
+        unitTests: rank > 200 ? 11 : 0,
+        build: rank % 5,
+        review: rank % 2,
+        coord: 6,
+      },
+    };
+  });
+}
+
+// protects: AC6: the whole printed block for a day of known values: skipped lines counted with the first one's place, daytime is local hours 08 to 19, the old quantile rule, the share strictly above the core count, the note on empty cells, and the five highest load1 with equal ones in time order and a dash for an empty cell
+// fails_when: any line, number, label or order of the block changes, or a bad line or an empty cell is counted as a value
+// no_claim: a machine with fewer than 3 cores (the fixture's ranks assume more); that these measures are the useful ones
+test("flow load prints the fixed block for a day", (t) => {
   const ctx = world(t);
-  assertRefusal(ctx.run(["load"]), { first: /^flow load: no command given; .*no summary of a period yet$/, fix: WORDS });
-  for (const word of ["today", "2026-12", "instal", "constructor"]) {
-    assertRefusal(ctx.run(["load", word]), { first: new RegExp(`^flow load: "${word}" is not a command; `), fix: WORDS });
+  const lines = dayFixture().map(({ time, rank, cells }) => line(time, rank === 285 ? { ...cells, swapMB: "" } : cells));
+  lines.splice(150, 0, "2026-12-16T12:30:00Z,1.00,1.00,1.00,5"); // file line 152: the header is line 1
+  writeMonths(ctx, { "2026-12.csv": lines });
+  assert.deepEqual(summaryOf(ctx, ["2026-12-16"], { HOME: "/home/me" }), [
+    `load log: 288 samples, 2026-12-16 00:02 to 2026-12-16 23:57 local, ${CORES} cores (files: 2026-12.csv)`,
+    "1 lines skipped (first: 2026-12.csv:152)",
+    "load1 median / p90 / peak, whole period:   1.44 / 2.59 / 386.00",
+    "load1 median / p90 / peak, 08:00-20:00:    2.16 / 373.00 / 386.00 (144 samples)",
+    `${`samples with load1 above ${CORES} cores:`.padEnd(43)}8% (23)`,
+    "load5 median / p90 / peak:                 14.40 / 25.90 / 28.70",
+    "swap MB median / peak:                     1143 / 1287", // 287 values: rank 285 is empty
+    "free MB median / low:                      4857 / 4713",
+    "headless browsers median / peak:           4 / 9",
+    "playwright runners median / peak:          1 / 2",
+    "unit test processes median / peak:         0 / 11",
+    "(1 samples without swapMB; see /home/me/Library/Logs/flow-load.log)",
+    "peaks (5 highest load1):",
+    "  2026-12-16 15:12  load1 386.00  swap 1286 MB  browsers 6  playwright 1  unitTests 11  sessions build 1 / review 0 / qa 0 / coord 6",
+    "  2026-12-16 17:37  load1 386.00  swap 1287 MB  browsers 7  playwright 2  unitTests 11  sessions build 2 / review 1 / qa 0 / coord 6",
+    "  2026-12-16 12:47  load1 385.00  swap — MB  browsers 5  playwright 0  unitTests 11  sessions build 0 / review 1 / qa 0 / coord 6",
+    "  2026-12-16 10:22  load1 384.00  swap 1284 MB  browsers 4  playwright 2  unitTests 11  sessions build 4 / review 0 / qa 0 / coord 6",
+    "  2026-12-16 19:57  load1 383.00  swap 1283 MB  browsers 3  playwright 1  unitTests 11  sessions build 3 / review 1 / qa 0 / coord 6",
+  ]);
+});
+
+// protects: AC6: without bad lines and empty cells the block has neither the skipped line nor a "samples without" line; a last line without its newline is skipped and counted even when it has all its fields
+// fails_when: a note appears with nothing to note, or a number whose last digits may be missing is taken as a value
+// no_claim: that the sampler never writes such a line (prepareFile ends it before the next sample)
+test("flow load notes skipped lines and empty cells only when there are some", (t) => {
+  const ctx = world(t);
+  const lines = [line("2026-12-16T08:00:00Z"), line("2026-12-16T08:05:00Z")];
+  writeMonths(ctx, { "2026-12.csv": lines });
+  const clean = summaryOf(ctx, ["today"]);
+  assert.equal(clean.length, 13); // the first line, 9 measures, the peaks title, 2 peaks
+  assert.ok(!clean.some((text) => /skipped|samples without/.test(text)), clean.join("\n"));
+  for (const partial of ["2026-12-16T08:1", line("2026-12-16T08:10:00Z", { load1: "99.00" })]) {
+    writeMonths(ctx, { "2026-12.csv": lines });
+    fs.appendFileSync(ctx.month, partial);
+    const [first, second, ...rest] = summaryOf(ctx, ["today"]);
+    assert.match(first, /^load log: 2 samples, /);
+    assert.equal(second, "1 lines skipped (first: 2026-12.csv:4)");
+    assert.deepEqual(rest, clean.slice(1));
   }
-  assertRefusal(ctx.run(["load", "sample", "now"]), { first: /^flow load: unexpected argument "now"$/, fix: /^fix: usage: flow load sample \| flow load plist \| flow load install$/ });
-  assert.ok(!fs.existsSync(ctx.load));
+});
+
+// protects: AC6: which lines are samples: another number of fields, a time Date.parse rejects and a cell that is no number are skipped with their line numbers; an empty cell is kept as null; a file that is empty or has only a header has neither
+// fails_when: a broken line reaches the numbers, or a good one is dropped
+// no_claim: a wrong number that is still a number
+test("parseLog separates samples from lines that do not parse", () => {
+  const good = line("2026-12-16T08:00:00Z", { swapMB: "" });
+  const { samples, skipped } = parseLog([HEADER, good, "", `${good},1`, line("noon"), line("2026-12-16T08:05:00Z", { load1: "high" }), line("2026-12-16T08:05:00Z", { qa: " " }), HEADER, good, ""].join("\n"));
+  assert.equal(samples.length, 2);
+  assert.equal(samples[0].time, Date.UTC(2026, 11, 16, 8));
+  assert.equal(samples[0].swapMB, null);
+  assert.equal(samples[0].load1, 1);
+  assert.deepEqual(skipped, [3, 4, 5, 6, 7, 8]);
+  for (const text of ["", HEADER, `${HEADER}\n`]) assert.deepEqual(parseLog(text), { samples: [], skipped: [] });
+});
+
+// protects: AC6: the quantile rule of the earlier summary, sorted[min(n - 1, floor(p * n))]
+// fails_when: another rule (nearest rank, interpolation) replaces it and the numbers stop comparing with the old ones
+// no_claim: that it is the best estimate for few samples
+test("quantile keeps the old summary's rule", () => {
+  const ten = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+  assert.equal(quantile(ten, 0.5), 5);
+  assert.equal(quantile(ten, 0.9), 9);
+  assert.equal(quantile([7], 0.9), 7);
+  assert.equal(quantile([], 0.5), undefined);
+});
+
+// protects: AC7: each form of a period selects its local days (FLOW_NOW is the now), <n>d the last n * 24 hours ending now, and a period of 3 samples has 3 peaks rows
+// fails_when: a form is refused, a boundary sample falls on the wrong side, today is not the default, or n days are calendar days
+// no_claim: samples in the future of FLOW_NOW, beyond that today runs to the end of the day
+test("flow load selects the samples of a period", (t) => {
+  const ctx = world(t);
+  const times = [
+    "2026-11-30T23:59:59Z", "2026-12-01T00:00:00Z", "2026-12-09T23:59:59Z", "2026-12-10T00:00:00Z", "2026-12-11T12:00:00Z", "2026-12-12T23:59:59Z", "2026-12-13T00:00:00Z",
+    "2026-12-13T08:18:59Z", "2026-12-13T08:19:00Z", "2026-12-15T00:00:00Z", "2026-12-15T23:59:59Z", "2026-12-16T00:00:00Z", NOW, "2026-12-16T23:59:59Z", "2026-12-31T23:59:59Z",
+  ];
+  const inMonth = (month) => times.filter((time) => time.startsWith(month)).map((time) => line(time));
+  writeMonths(ctx, { "2026-11.csv": inMonth("2026-11"), "2026-12.csv": inMonth("2026-12"), "2027-01.csv": [line("2027-01-01T00:00:00Z")] });
+  for (const [args, count, first, last] of [
+    [[], 3, "2026-12-16 00:00", "2026-12-16 23:59"],
+    [["today"], 3, "2026-12-16 00:00", "2026-12-16 23:59"],
+    [["yesterday"], 2, "2026-12-15 00:00", "2026-12-15 23:59"],
+    [["3d"], 5, "2026-12-13 08:19", "2026-12-16 08:19"],
+    [["2026-12"], 14, "2026-12-01 00:00", "2026-12-31 23:59"],
+    [["2026-12-10..2026-12-12"], 3, "2026-12-10 00:00", "2026-12-12 23:59"],
+  ]) {
+    const lines = summaryOf(ctx, args);
+    assert.equal(lines[0], `load log: ${count} samples, ${first} to ${last} local, ${CORES} cores (files: 2026-12.csv)`, args.join());
+    assert.equal(lines.filter((text) => /^ {2}\d{4}-/.test(text)).length, Math.min(count, 5), args.join());
+  }
+  assert.match(summaryOf(ctx, ["99999999999d"])[0], /^load log: 13 samples, .* \(files: 2026-11\.csv, 2026-12\.csv\)$/);
+});
+
+// protects: AC7: local days against UTC month files: the Berlin day that starts in the old UTC month reads and names both files, one that ends before UTC midnight reads one; yesterday across the change to summer time holds 23 hours
+// fails_when: files are chosen by the local month, days are cut in UTC, or a day is taken as 24 hours
+// no_claim: time zones whose clocks change at midnight
+test("flow load cuts days in local time and finds them in UTC months", (t) => {
+  const ctx = world(t);
+  writeMonths(ctx, {
+    "2026-03.csv": ["2026-03-28T22:59:59Z", "2026-03-28T23:00:00Z", "2026-03-29T21:59:59Z", "2026-03-29T22:00:00Z"].map((time) => line(time)),
+    "2026-12.csv": ["2026-12-30T23:00:00Z", "2026-12-31T22:59:59Z", "2026-12-31T23:00:00Z"].map((time) => line(time)),
+    "2027-01.csv": ["2027-01-01T22:59:59Z", "2027-01-01T23:00:00Z"].map((time) => line(time)),
+  });
+  const berlin = (args, env = {}) => summaryOf(ctx, args, { TZ: "Europe/Berlin", ...env })[0];
+  assert.equal(berlin(["2027-01-01"]), `load log: 2 samples, 2027-01-01 00:00 to 2027-01-01 23:59 local, ${CORES} cores (files: 2026-12.csv, 2027-01.csv)`);
+  assert.equal(berlin(["2026-12-31"]), `load log: 2 samples, 2026-12-31 00:00 to 2026-12-31 23:59 local, ${CORES} cores (files: 2026-12.csv)`);
+  assert.equal(berlin(["yesterday"], { FLOW_NOW: "2026-03-30T10:00:00Z" }), `load log: 2 samples, 2026-03-29 00:00 to 2026-03-29 23:59 local, ${CORES} cores (files: 2026-03.csv)`);
+
+  const zone = process.env.TZ;
+  t.after(() => (zone === undefined ? delete process.env.TZ : (process.env.TZ = zone)));
+  process.env.TZ = "Europe/Berlin";
+  const { from, to } = parsePeriod("yesterday", Date.parse("2026-03-30T10:00:00Z"));
+  assert.equal(to + 1 - from, 23 * 60 * 60 * 1000);
+});
+
+// protects: AC7: columns are found by the header's names: an unknown one is ignored, a missing one shows a dash in the measures and the peaks and no "samples without" line
+// fails_when: cells are read by position, or a missing column stops the summary or counts as empty cells
+// no_claim: a file without load1 or time
+test("flow load reads a file by its own header", (t) => {
+  const ctx = world(t);
+  fs.mkdirSync(ctx.load);
+  fs.writeFileSync(ctx.month, "time,cores,load1,load5,load15,browsers,playwright,unitTests,build,review,qa,coord\n2026-12-16T08:00:00Z,many,2.50,3.00,4.00,5,6,7,1,2,3,4\n");
+  const lines = summaryOf(ctx, []);
+  assert.ok(lines.includes("swap MB median / peak:                     — / —"), lines.join("\n"));
+  assert.ok(lines.includes("free MB median / low:                      — / —"), lines.join("\n"));
+  assert.ok(lines.includes("headless browsers median / peak:           5 / 5"), lines.join("\n"));
+  assert.equal(lines.at(-1), "  2026-12-16 08:00  load1 2.50  swap — MB  browsers 5  playwright 6  unitTests 7  sessions build 1 / review 2 / qa 3 / coord 4");
+  assert.ok(!lines.some((text) => /skipped|samples without/.test(text)), lines.join("\n"));
+});
+
+// protects: AC7: a word that is neither a period nor a command, or a date no calendar has, is refused with the list of both; an extra argument is refused too
+// fails_when: one of them exits 0, samples, summarizes another day than the one typed, or leaves the owner without the valid words
+// no_claim: which words the owner may mistype
+test("flow load refuses what is neither a period nor a command", (t) => {
+  const ctx = world(t);
+  writeMonths(ctx, { "2026-12.csv": [line(NOW)] });
+  for (const word of ["2026-13", "2026-02-30", "tomorrow", "0d", "xd", "2026-12-12..2026-12-10", "instal", "constructor", ""]) {
+    const result = ctx.run(["load", word], { TZ: "UTC" });
+    assertRefusal(result, { first: new RegExp(`^flow load: "${word.replaceAll(".", "\\.")}" is neither a period nor a command$`), fix: WORDS });
+    assert.equal(result.stdout, "");
+  }
+  for (const word of ["sample", "today"]) {
+    assertRefusal(ctx.run(["load", word, "now"]), { first: /^flow load: unexpected argument "now"$/, fix: /^fix: usage: flow load \[<period>\] \| flow load sample \| flow load plist \| flow load install$/ });
+  }
+  assert.equal(ctx.lines().length, 3);
+});
+
+// protects: AC8: a period without samples exits 1 and names the period and where it looked; the fix fits the reason: no month file (a moved-aside one does not count), files without a sample, a newest sample older than 15 minutes, or samples on other days
+// fails_when: it exits 0 with an empty block, a .old file is read, or the fix sends the owner to the wrong place
+// no_claim: that a stopped sampler is the reason (launchctl print tells)
+test("flow load without samples says where it looked and what to do", (t) => {
+  const ctx = world(t);
+  const refused = (period, looked, fix) => {
+    const result = ctx.run(["load", ...period], { TZ: "UTC" });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr, `flow load: no samples for ${period[0] ?? "today"} in ${looked}\nfix: ${fix}\n`);
+  };
+  refused([], `${ctx.load} (no 2026-12.csv)`, "flow load install");
+  fs.mkdirSync(ctx.load);
+  fs.writeFileSync(`${ctx.month}.old`, `${HEADER}\n${line(NOW)}\n`);
+  refused(["today"], `${ctx.load} (no 2026-12.csv)`, "flow load install");
+  refused(["2026-11-01..2026-12-16"], `${ctx.load} (no file from 2026-11.csv to 2026-12.csv)`, "flow load install");
+
+  writeMonths(ctx, { "2026-11.csv": [], "2026-12.csv": [] });
+  refused(["today"], ctx.month, "the load dir has files but no sample line yet: 2026-11.csv, 2026-12.csv");
+
+  // 15 minutes old exactly is fresh, one second more is not.
+  writeMonths(ctx, { "2026-11.csv": [line("2026-11-30T10:00:00Z")], "2026-12.csv": [line("2026-12-16T08:04:00Z")] });
+  refused(["2026-12-10"], ctx.month, "flow load 2026-11-30..2026-12-16");
+  writeMonths(ctx, { "2026-12.csv": [line("2026-12-16T08:03:59Z")] });
+  refused(["2026-12-10"], ctx.month, `launchctl print gui/${process.getuid()}/com.product-dev-flow.load (last sample 2026-12-16 08:03 local)`);
+});
+
+// protects: AC8: a month file that cannot be read stops the summary with exit 1, the file, the reason and the ls line
+// fails_when: the file is skipped and the numbers look complete, or the error is a stack trace
+// no_claim: a file without read permission when the suite runs as root (a directory in its place covers the path)
+test("flow load stops at a month file it cannot read", (t) => {
+  const ctx = world(t);
+  writeMonths(ctx, { "2026-11.csv": [line("2026-11-30T10:00:00Z")] });
+  fs.mkdirSync(ctx.month);
+  const refused = (file, reason) => {
+    const result = ctx.run(["load", "2026-11-30..2026-12-16"], { TZ: "UTC" });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr, `flow load: cannot read ${file}: ${reason}\nfix: ls -l ${file}\n`);
+  };
+  refused(ctx.month, "EISDIR: illegal operation on a directory");
+  fs.rmdirSync(ctx.month);
+  if (process.getuid() !== 0) {
+    fs.writeFileSync(ctx.month, `${HEADER}\n`, { mode: 0o000 });
+    refused(ctx.month, "EACCES: permission denied");
+  }
+  fs.rmSync(ctx.load, { recursive: true });
+  fs.writeFileSync(ctx.load, "");
+  refused(ctx.load, "ENOTDIR: not a directory");
 });
