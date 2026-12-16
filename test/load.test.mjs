@@ -397,8 +397,8 @@ test("flow load plist and install refuse relative paths and a session worktree",
   }
 });
 
-// protects: AC10: flow load install prints the load dir, then render, enable, the re-install comment, bootstrap, the checks and the turn-off lines in that order, every path absolute; it installs nothing
-// fails_when: a line is missing, out of order or holds a ~, or anything is written to HOME or the load dir
+// protects: AC10: flow load install prints the load dir and the re-install note, then render, enable, bootstrap, the checks and the turn-off lines in that order, every path absolute; it installs nothing
+// fails_when: a line is missing, out of order or holds a ~, a comment line sits in the paste block, or anything is written to HOME or the load dir
 // no_claim: that launchctl accepts the lines (the owner runs them)
 test("flow load install prints the owner's lines and installs nothing", (t) => {
   const ctx = world(t);
@@ -406,6 +406,7 @@ test("flow load install prints the owner's lines and installs nothing", (t) => {
   const result = main.run("install");
   assert.equal(result.status, 0, result.stderr);
   assert.doesNotMatch(result.stdout, /~/);
+  assert.doesNotMatch(result.stdout, /^\s*#/m);
   const job = `gui/${process.getuid()}/com.product-dev-flow.load`;
   const target = `'${main.home}/Library/LaunchAgents/com.product-dev-flow.load.plist'`;
   const lines = result.stdout.split("\n");
@@ -415,9 +416,9 @@ test("flow load install prints the owner's lines and installs nothing", (t) => {
   assert.deepEqual(lines.filter((line) => line !== "" && !line.endsWith(":")), [
     "Nothing was installed; run these yourself.",
     `load dir: ${ctx.load}`,
+    "Already installed? Run the turn-off lines below first.",
     render,
     `launchctl enable ${job}`,
-    "# already installed? run the turn-off lines first",
     `launchctl bootstrap gui/${process.getuid()} ${target}`,
     `launchctl print ${job}`,
     `tail -n 3 '${ctx.load}/2026-12.csv'`,
