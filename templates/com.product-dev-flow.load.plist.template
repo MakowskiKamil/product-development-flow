@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Rendered by `flow load plist`; never edit the rendered copy by hand. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.product-dev-flow.load</string>
+  <!-- WHY no login shell: the sampler needs nothing from a shell's environment; it calls
+       its tools by absolute path. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{node}}</string>
+    <string>{{repo}}/bin/flow.mjs</string>
+    <string>load</string>
+    <string>sample</string>
+  </array>
+  {{environment}}
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>{{interval}}</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>{{home}}/Library/Logs/flow-load.log</string>
+  <key>StandardErrorPath</key><string>{{home}}/Library/Logs/flow-load.log</string>
+</dict>
+</plist>

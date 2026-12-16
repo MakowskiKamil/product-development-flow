@@ -58,6 +58,7 @@ import {
 } from "../lib/claudeJobs.mjs";
 import { render } from "../lib/cards.mjs";
 import { FlowError } from "../lib/fail.mjs";
+import { absoluteBin, onPath, quote, refuseWorktreeCheckout, xmlEscape } from "../lib/launchd.mjs";
 import { loadPlaybook } from "../lib/playbook.mjs";
 import { recordPath } from "../lib/records.mjs";
 import { git, now, readJson, stateDir, transact } from "../lib/state.mjs";
@@ -841,47 +842,19 @@ function run() {
 
 // --- LaunchAgent -------------------------------------------------------------------
 
-function onPath(name) {
-  for (const dir of (process.env.PATH || "").split(path.delimiter)) {
-    const candidate = path.join(dir, name);
-    try {
-      fs.accessSync(candidate, fs.constants.X_OK);
-      if (fs.statSync(candidate).isFile()) return candidate;
-    } catch {
-      // not here
-    }
-  }
-  return null;
-}
-
-function absoluteBin(value, name) {
-  const found = path.isAbsolute(value) ? value : onPath(value);
-  if (!found) throw new FlowError(`${name} not found on PATH`, `run this from a terminal where \`${name}\` works`);
-  return found;
-}
-
-const xmlEscape = (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-
-// The plist points launchd at this checkout's keeper. A session worktree is removed
-// once its session is archived, so only the main checkout may be rendered in.
-function refuseWorktreeCheckout() {
-  const repo = fs.realpathSync(REPO);
-  const marker = `${path.sep}.claude${path.sep}worktrees${path.sep}`;
-  const at = repo.indexOf(marker);
-  if (at === -1) return;
-  const main = repo.slice(0, at);
-  // The fix keeps --replace: without it the owner would get the plain install and leave
-  // the old keeper running next to the new one.
-  const old = ARGS.includes("--install") ? replacedLabel() : null;
-  const flags = ARGS.includes("--install") ? `--install${old ? ` --replace ${old}` : ""}` : "--plist";
-  throw new FlowError(
-    `${repo} is a session worktree; a LaunchAgent rendered from it breaks when the worktree is removed`,
-    `node ${quote(path.join(main, "keeper", "flow-keeper.mjs"))} ${flags}   (from the main checkout ${main})`,
-  );
+// The plist points launchd at this checkout's keeper.
+function refuseWorktree() {
+  refuseWorktreeCheckout(REPO, (main) => {
+    // The fix keeps --replace: without it the owner would get the plain install and leave
+    // the old keeper running next to the new one.
+    const old = ARGS.includes("--install") ? replacedLabel() : null;
+    const flags = ARGS.includes("--install") ? `--install${old ? ` --replace ${old}` : ""}` : "--plist";
+    return `node ${quote(path.join(main, "keeper", "flow-keeper.mjs"))} ${flags}   (from the main checkout ${main})`;
+  });
 }
 
 function plist() {
-  refuseWorktreeCheckout();
+  refuseWorktree();
   const values = {
     home: os.homedir(),
     repo: fs.realpathSync(REPO),
@@ -895,8 +868,6 @@ function plist() {
   const template = fs.readFileSync(path.join(REPO, "keeper", `${LABEL}.plist.template`), "utf8");
   return render(template, escaped, `keeper/${LABEL}.plist.template`);
 }
-
-const quote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
 
 // The label after --replace, or null without --replace. WHY so strict: the value is
 // pasted unquoted into launchctl lines the owner runs, so only a plain launchd label

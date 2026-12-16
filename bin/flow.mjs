@@ -9,6 +9,7 @@ import { parseArgs } from "node:util";
 import { refreshCards } from "../lib/cards.mjs";
 import { FlowError, fail, formatError } from "../lib/fail.mjs";
 import { COORDINATOR_ROLES, ISSUE_ROLES } from "../lib/ids.mjs";
+import { install as loadInstall, plist as loadPlist, sample as loadSample } from "../lib/load.mjs";
 import { PHASES, addNote, movePhase, storePlan } from "../lib/plan.mjs";
 import { checkInitPlaybook, scaffoldPlaybook } from "../lib/playbook.mjs";
 import { spawn } from "../lib/spawn.mjs";
@@ -28,6 +29,7 @@ const COMMANDS = {
   set: { usage: "flow set <slug> pr=<n> | branch=<b> | status=done", run: setCommand },
   archive: { usage: "flow archive <slug>", run: archiveCommand },
   archiver: { usage: "flow archiver [<name>]", run: archiverCommand },
+  load: { usage: "flow load sample | flow load plist | flow load install", run: loadCommand },
 };
 
 function commandList() {
@@ -168,6 +170,34 @@ function archiverCommand(argv) {
   if (rest.length) fail(`unexpected argument ${JSON.stringify(rest[0])}`, `usage: ${usage} (quote a name with spaces)`);
   if (name === undefined) console.log(readArchiver() ?? "no archiver configured");
   else console.log(`archiver: ${setArchiver(name)}`);
+}
+
+const LOAD_COMMANDS = {
+  sample: loadSampleCommand,
+  plist: () => process.stdout.write(loadPlist()),
+  install: () => console.log(loadInstall()),
+};
+const LOAD_WORDS = "periods: today | yesterday | <n>d | YYYY-MM-DD | YYYY-MM | YYYY-MM-DD..YYYY-MM-DD; commands: sample | plist | install";
+
+function loadCommand(argv) {
+  const { positionals } = parse(argv, {}, COMMANDS.load.usage);
+  const [word, ...rest] = positionals;
+  if (word === undefined || !Object.hasOwn(LOAD_COMMANDS, word)) {
+    fail(`${word === undefined ? "no command given" : `${JSON.stringify(word)} is not a command`}; this version of flow has no summary of a period yet`, LOAD_WORDS);
+  }
+  if (rest.length) fail(`unexpected argument ${JSON.stringify(rest[0])}`, `usage: ${COMMANDS.load.usage}`);
+  LOAD_COMMANDS[word]();
+}
+
+// Prints its own failure: in the LaunchAgent's log a failed sample starts with
+// "load sample:", like the lines of a failed reading.
+function loadSampleCommand() {
+  try {
+    loadSample();
+  } catch (error) {
+    process.stderr.write(`${formatError("load sample", error)}\n`);
+    process.exitCode = 1;
+  }
 }
 
 function planCommand(argv) {

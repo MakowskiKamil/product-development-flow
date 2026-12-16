@@ -23,7 +23,7 @@ test("no args, --help and unknown command print the command list", (t) => {
   assert.equal(help.status, 0);
   const lines = help.stdout.trim().split("\n");
   assert.equal(lines[0], "usage:");
-  assert.deepEqual(lines.slice(1).map((line) => line.trim().split(" ")[1]), ["init", "spawn", "plan", "phase", "note", "refresh", "tree", "set", "archive", "archiver"]);
+  assert.deepEqual(lines.slice(1).map((line) => line.trim().split(" ")[1]), ["init", "spawn", "plan", "phase", "note", "refresh", "tree", "set", "archive", "archiver", "load"]);
 
   const none = ctx.run([]);
   assertRefusal(none, { first: /^flow: no command given$/, fix: /commands above/ });
