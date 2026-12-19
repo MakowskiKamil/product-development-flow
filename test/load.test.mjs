@@ -322,7 +322,7 @@ function checkout(ctx, relative) {
 
 const stringsOf = (plist) => [...plist.matchAll(/<string>([^<]*)<\/string>/g)].map((match) => match[1]);
 
-// protects: AC9: flow load plist renders label, absolute node, `<repo>/bin/flow.mjs load sample` without a shell, 300 s, RunAtLoad, the log under HOME, and FLOW_STATE and FLOW_LOAD when set; no placeholder and no ~ is left
+// protects: AC9: flow load plist renders label, absolute node, `<repo>/bin/flow.mjs load sample` without a shell, 60 s, RunAtLoad, the log under HOME, and FLOW_STATE and FLOW_LOAD when set; no placeholder and no ~ is left
 // fails_when: launchd would get a bare command name, a shell, another interval, a ~ it does not expand, or a sampler that writes to another place than this shell's flow
 // no_claim: that launchd starts it (the owner's install shows that)
 test("flow load plist renders absolute paths and the environment", (t) => {
@@ -340,7 +340,7 @@ test("flow load plist renders absolute paths and the environment", (t) => {
   assert.deepEqual(strings.slice(2), [`${main.dir}/bin/flow.mjs`, "load", "sample", ctx.state, load.replace("&", "&amp;"), "Background", log, log]);
   assert.match(plist, /<key>EnvironmentVariables<\/key>\s*<dict>\s*<key>FLOW_STATE<\/key><string>[^<]*<\/string>\s*<key>FLOW_LOAD<\/key>/);
   assert.match(plist, /<key>RunAtLoad<\/key><true\/>/);
-  assert.match(plist, /<key>StartInterval<\/key><integer>300<\/integer>/);
+  assert.match(plist, /<key>StartInterval<\/key><integer>60<\/integer>/);
   const lint = spawnSync("plutil", ["-lint", "-"], { input: plist, encoding: "utf8" });
   if (lint.error?.code !== "ENOENT") assert.equal(lint.status, 0, lint.stdout + lint.stderr);
 });
@@ -453,31 +453,32 @@ function summaryOf(ctx, args, env = {}) {
   return result.stdout.trimEnd().split("\n");
 }
 
-// One day, 2026-12-16 00:02 to 23:57 UTC, 288 samples five minutes apart. Every sample
-// has a rank 0 to 287 and its values follow from it, so a quantile names its rank: with
-// 288 samples the median is rank 144 and p90 is rank 259 (floor(0.9 * 288)).
-// The 144 samples of 08:02 to 19:57 hold the ranks 144 to 287, in scrambled order.
+// One day, 2026-12-16 00:00 to 23:59 UTC, 1440 samples one minute apart. Every sample
+// has a rank 0 to 1439 and its values follow from it, so a quantile names its rank: with
+// 1440 samples the median is rank 720 and p90 is rank 1296 (floor(0.9 * 1440)).
+// The 720 samples of 08:00 to 19:59 hold the ranks 720 to 1439, in scrambled order.
 function dayFixture() {
-  return Array.from({ length: 288 }, (_, index) => {
-    const daytime = index >= 96 && index < 240;
-    const rank = daytime ? 144 + (((index - 96) * 5) % 144) : index < 96 ? index : index - 144;
-    // load1: rank / 100, then a jump for the 23 highest. Rank 264 sits exactly on the core
+  return Array.from({ length: 1440 }, (_, index) => {
+    const daytime = index >= 480 && index < 1200;
+    // 7 shares no factor with 720, so each daytime rank comes up once.
+    const rank = daytime ? 720 + (((index - 480) * 7) % 720) : index < 480 ? index : index - 720;
+    // load1: rank / 500, then a jump for the 115 highest. Rank 1324 sits exactly on the core
     // count (not above it), and the two highest share one value.
-    let load1 = rank / 100;
-    if (rank === 264) load1 = CORES;
-    if (rank > 264) load1 = 100 + Math.min(rank, 286);
-    const time = new Date(Date.UTC(2026, 11, 16, 0, 2 + 5 * index)).toISOString().replace(".000", "");
+    let load1 = rank / 500;
+    if (rank === 1324) load1 = CORES;
+    if (rank > 1324) load1 = 100 + Math.min(rank, 1438);
+    const time = new Date(Date.UTC(2026, 11, 16, 0, index)).toISOString().replace(".000", "");
     return {
       time,
       rank,
       cells: {
         load1: load1.toFixed(2),
-        load5: ((287 - rank) / 10).toFixed(2),
+        load5: ((1439 - rank) / 50).toFixed(2),
         swapMB: 1000 + rank,
         freeMB: 5000 - rank,
         browsers: rank % 10,
         playwright: rank % 3,
-        unitTests: rank > 200 ? 11 : 0,
+        unitTests: rank > 1000 ? 11 : 0,
         build: rank % 5,
         review: rank % 2,
         coord: 6,
@@ -491,29 +492,45 @@ function dayFixture() {
 // no_claim: a machine with fewer than 3 cores (the fixture's ranks assume more); that these measures are the useful ones
 test("flow load prints the fixed block for a day", (t) => {
   const ctx = world(t);
-  const lines = dayFixture().map(({ time, rank, cells }) => line(time, rank === 285 ? { ...cells, swapMB: "" } : cells));
-  lines.splice(150, 0, "2026-12-16T12:30:00Z,1.00,1.00,1.00,5"); // file line 152: the header is line 1
+  const lines = dayFixture().map(({ time, rank, cells }) => line(time, rank === 1437 ? { ...cells, swapMB: "" } : cells));
+  lines.splice(750, 0, "2026-12-16T12:30:00Z,1.00,1.00,1.00,5"); // file line 752: the header is line 1
   writeMonths(ctx, { "2026-12.csv": lines });
   assert.deepEqual(summaryOf(ctx, ["2026-12-16"], { HOME: "/home/me" }), [
-    `load log: 288 samples, 2026-12-16 00:02 to 2026-12-16 23:57 local, ${CORES} cores (files: 2026-12.csv)`,
-    "1 lines skipped (first: 2026-12.csv:152)",
-    "load1 median / p90 / peak, whole period:   1.44 / 2.59 / 386.00",
-    "load1 median / p90 / peak, 08:00-20:00:    2.16 / 373.00 / 386.00 (144 samples)",
-    `${`samples with load1 above ${CORES} cores:`.padEnd(43)}8% (23)`,
-    "load5 median / p90 / peak:                 14.40 / 25.90 / 28.70",
-    "swap MB median / peak:                     1143 / 1287", // 287 values: rank 285 is empty
-    "free MB median / low:                      4857 / 4713",
-    "headless browsers median / peak:           4 / 9",
+    `load log: 1440 samples, 2026-12-16 00:00 to 2026-12-16 23:59 local, ${CORES} cores (files: 2026-12.csv)`,
+    "1 lines skipped (first: 2026-12.csv:752)",
+    "load1 median / p90 / peak, whole period:   1.44 / 2.59 / 1538.00",
+    "load1 median / p90 / peak, 08:00-20:00:    2.16 / 1468.00 / 1538.00 (720 samples)",
+    `${`samples with load1 above ${CORES} cores:`.padEnd(43)}8% (115)`,
+    "load5 median / p90 / peak:                 14.40 / 25.92 / 28.78",
+    "swap MB median / peak:                     1719 / 2439", // 1439 values: rank 1437 is empty
+    "free MB median / low:                      4281 / 3561",
+    "headless browsers median / peak:           5 / 9",
     "playwright runners median / peak:          1 / 2",
     "unit test processes median / peak:         0 / 11",
     "(1 samples without swapMB; see /home/me/Library/Logs/flow-load.log)",
     "peaks (5 highest load1):",
-    "  2026-12-16 15:12  load1 386.00  swap 1286 MB  browsers 6  playwright 1  unitTests 11  sessions build 1 / review 0 / qa 0 / coord 6",
-    "  2026-12-16 17:37  load1 386.00  swap 1287 MB  browsers 7  playwright 2  unitTests 11  sessions build 2 / review 1 / qa 0 / coord 6",
-    "  2026-12-16 12:47  load1 385.00  swap — MB  browsers 5  playwright 0  unitTests 11  sessions build 0 / review 1 / qa 0 / coord 6",
-    "  2026-12-16 10:22  load1 384.00  swap 1284 MB  browsers 4  playwright 2  unitTests 11  sessions build 4 / review 0 / qa 0 / coord 6",
-    "  2026-12-16 19:57  load1 383.00  swap 1283 MB  browsers 3  playwright 1  unitTests 11  sessions build 3 / review 1 / qa 0 / coord 6",
+    "  2026-12-16 16:34  load1 1538.00  swap 2438 MB  browsers 8  playwright 1  unitTests 11  sessions build 3 / review 0 / qa 0 / coord 6",
+    "  2026-12-16 18:17  load1 1538.00  swap 2439 MB  browsers 9  playwright 2  unitTests 11  sessions build 4 / review 1 / qa 0 / coord 6",
+    "  2026-12-16 14:51  load1 1537.00  swap — MB  browsers 7  playwright 0  unitTests 11  sessions build 2 / review 1 / qa 0 / coord 6",
+    "  2026-12-16 13:08  load1 1536.00  swap 2436 MB  browsers 6  playwright 2  unitTests 11  sessions build 1 / review 0 / qa 0 / coord 6",
+    "  2026-12-16 11:25  load1 1535.00  swap 2435 MB  browsers 5  playwright 1  unitTests 11  sessions build 0 / review 1 / qa 0 / coord 6",
   ]);
+});
+
+// protects: PRO-75: a day whose samples change from five minutes to one minute apart (the reinstall) still summarizes: every sample counts once, whatever time lies between two
+// fails_when: lines of the old interval are dropped, or samples are weighted by the minutes they stand for
+// no_claim: that such a day's median compares with one of a single interval (the minutes after the change weigh more)
+test("flow load summarizes a day with both sampling intervals", (t) => {
+  const ctx = world(t);
+  const at = (minute, load1) => line(new Date(Date.UTC(2026, 11, 16, 10, minute)).toISOString().replace(".000", ""), { load1 });
+  const old = [0, 5, 10, 15].map((minute) => at(minute, "1.00"));
+  const recent = [16, 17, 18, 19, 20].map((minute) => at(minute, "2.00"));
+  writeMonths(ctx, { "2026-12.csv": [...old, ...recent] });
+  const lines = summaryOf(ctx, ["2026-12-16"]);
+  assert.equal(lines[0], `load log: 9 samples, 2026-12-16 10:00 to 2026-12-16 10:20 local, ${CORES} cores (files: 2026-12.csv)`);
+  // By samples the median is 2.00 (5 of 9); weighted by minutes it would be 1.00.
+  assert.equal(lines[1], "load1 median / p90 / peak, whole period:   2.00 / 2.00 / 2.00");
+  assert.equal(lines[2], "load1 median / p90 / peak, 08:00-20:00:    2.00 / 2.00 / 2.00 (9 samples)");
 });
 
 // protects: AC6: without bad lines and empty cells the block has neither the skipped line nor a "samples without" line; a last line without its newline is skipped and counted even when it has all its fields
@@ -641,7 +658,7 @@ test("flow load refuses what is neither a period nor a command", (t) => {
   assert.equal(ctx.lines().length, 3);
 });
 
-// protects: AC8: a period without samples exits 1 and names the period and where it looked; the fix fits the reason: no month file (a moved-aside one does not count), files without a sample, a newest sample older than 15 minutes, or samples on other days
+// protects: AC8: a period without samples exits 1 and names the period and where it looked; the fix fits the reason: no month file (a moved-aside one does not count), files without a sample, a newest sample older than 3 minutes, or samples on other days
 // fails_when: it exits 0 with an empty block, a .old file is read, or the fix sends the owner to the wrong place
 // no_claim: that a stopped sampler is the reason (launchctl print tells)
 test("flow load without samples says where it looked and what to do", (t) => {
@@ -661,11 +678,11 @@ test("flow load without samples says where it looked and what to do", (t) => {
   writeMonths(ctx, { "2026-11.csv": [], "2026-12.csv": [] });
   refused(["today"], ctx.month, "the load dir has files but no sample line yet: 2026-11.csv, 2026-12.csv");
 
-  // 15 minutes old exactly is fresh, one second more is not.
-  writeMonths(ctx, { "2026-11.csv": [line("2026-11-30T10:00:00Z")], "2026-12.csv": [line("2026-12-16T08:04:00Z")] });
+  // 3 minutes old exactly is fresh, one second more is not.
+  writeMonths(ctx, { "2026-11.csv": [line("2026-11-30T10:00:00Z")], "2026-12.csv": [line("2026-12-16T08:16:00Z")] });
   refused(["2026-12-10"], ctx.month, "flow load 2026-11-30..2026-12-16");
-  writeMonths(ctx, { "2026-12.csv": [line("2026-12-16T08:03:59Z")] });
-  refused(["2026-12-10"], ctx.month, `launchctl print gui/${process.getuid()}/com.product-dev-flow.load (last sample 2026-12-16 08:03 local)`);
+  writeMonths(ctx, { "2026-12.csv": [line("2026-12-16T08:15:59Z")] });
+  refused(["2026-12-10"], ctx.month, `launchctl print gui/${process.getuid()}/com.product-dev-flow.load (last sample 2026-12-16 08:15 local)`);
 });
 
 // protects: AC8: a month file that cannot be read stops the summary with exit 1, the file, the reason and the ls line

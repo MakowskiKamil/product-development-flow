@@ -189,7 +189,7 @@ Then edit `~/.product-dev-flow/playbooks/<name>/config.json`: set `repo`, `linea
 | `flow archive <slug>` | Sets the record to `archived`, runs `claude stop` on its job and unpins it; the keeper cleans up the worktree later. Running it again repeats stop and unpin. A failing `claude stop` exits 2 with the record archived; a job folder that no longer holds the session is neither stopped nor unpinned (exit 1); a held `pins.json.lock` leaves the pin and warns. The session's app session id (`cse_…`) goes into the record as `appSessionId`, and the last line on exit 0 says what is left to do in the Claude app ([Archiver](#archiver)). |
 | `flow archiver [<name>]` | Stores the name of your archiver session in the state dir's `config.json`, for every repo on this Mac; without a name, prints it, or `no archiver configured`. An empty name, or one with a newline or control character, is refused. To remove it, delete the `archiver` key from `config.json` by hand. |
 | `flow load [<period>]` | Summarizes a period of the machine load log ([Load log](#load-log)); without a period, today. Periods: `today`, `yesterday`, `<n>d`, `YYYY-MM-DD`, `YYYY-MM`, `YYYY-MM-DD..YYYY-MM-DD`. |
-| `flow load sample \| plist \| install` | `sample` appends one line to this month's CSV file of the load log, `plist` prints the LaunchAgent that does so every five minutes, `install` prints the lines that install it. Nothing is installed for you. |
+| `flow load sample \| plist \| install` | `sample` appends one line to this month's CSV file of the load log, `plist` prints the LaunchAgent that does so every minute, `install` prints the lines that install it. Nothing is installed for you. |
 
 `flow --help` lists the commands. Exit codes: 0 done, 1 refused or invalid, 2 claude failed. Every refusal prints what was wrong on its first stderr line and `fix: …` on its last.
 
@@ -279,9 +279,9 @@ node keeper/flow-keeper.mjs --plist                       # print the rendered L
 
 ## Load log
 
-`flow load sample` writes down how busy the Mac is: one line in a CSV file, then it exits. A LaunchAgent of its own, `com.product-dev-flow.load`, runs it every five minutes, so a change to how sessions work can be measured against the days before it. It is optional, macOS only, and needs neither Claude Code nor the keeper.
+`flow load sample` writes down how busy the Mac is: one line in a CSV file, then it exits. A LaunchAgent of its own, `com.product-dev-flow.load`, runs it every minute, so a change to how sessions work can be measured against the days before it. It is optional, macOS only, and needs neither Claude Code nor the keeper.
 
-The files are `~/.product-dev-flow/load/<YYYY-MM>.csv`, one per month (UTC), next to the state dir and not in it: the state dir commits every write. `FLOW_LOAD` names another directory. A line is about 80 bytes, a month under 1 MB; nothing in `flow` or the keeper deletes a file.
+The files are `~/.product-dev-flow/load/<YYYY-MM>.csv`, one per month (UTC), next to the state dir and not in it: the state dir commits every write. `FLOW_LOAD` names another directory. A line is about 80 bytes, a month about 4 MB; nothing in `flow` or the keeper deletes a file.
 
 | Column | What it holds |
 | -- | -- |
@@ -294,16 +294,16 @@ The files are `~/.product-dev-flow/load/<YYYY-MM>.csv`, one per month (UTC), nex
 | `unitTests` | Other `node` processes that run tests: `--test`, `vitest`, `jest`, `mocha`, or a path with a `test/`, `tests/` or `__tests__/` folder. A vitest run counts each of its forks. A suite started as `node some-script.js` outside such a folder is missed. |
 | `build`, `review`, `qa`, `coord` | `flow` sessions whose record says `running`, by role; `coord` is initiative, project and hygiene. These sessions exist; they are not necessarily testing. |
 
-The counts are processes, not test runs, and a snapshot: a run shorter than five minutes is in one sample or none. `browsers` and `playwright` use the rules of an earlier hand-started sampler, so they compare with its numbers; the other process and session columns and `freeMB` are new. Only counts are written, never a process's command line.
+The counts are processes, not test runs, and a snapshot: a run shorter than a minute is in one sample or none. `browsers` and `playwright` use the rules of an earlier hand-started sampler, so they compare with its numbers; the other process and session columns and `freeMB` are new. Only counts are written, never a process's command line.
 
 **Read it**: `flow load` summarizes today, `flow load <period>` any other time:
 
 ```
 $ flow load 2026-12-16
-load log: 288 samples, 2026-12-16 00:02 to 2026-12-16 23:57 local, 10 cores (files: 2026-12.csv)
+load log: 1440 samples, 2026-12-16 00:00 to 2026-12-16 23:59 local, 10 cores (files: 2026-12.csv)
 load1 median / p90 / peak, whole period:   1.73 / 7.15 / 18.71
-load1 median / p90 / peak, 08:00-20:00:    1.76 / 12.04 / 18.71 (144 samples)
-samples with load1 above 10 cores:         8% (23)
+load1 median / p90 / peak, 08:00-20:00:    1.76 / 12.04 / 18.71 (720 samples)
+samples with load1 above 10 cores:         8% (115)
 load5 median / p90 / peak:                 1.70 / 8.01 / 18.40
 swap MB median / peak:                     1763 / 1891
 free MB median / low:                      2100 / 410
@@ -319,11 +319,11 @@ peaks (5 highest load1):
 - p90 is the value that 90% of the samples stay below. Median and p90 follow the rule of the earlier sampler's summary, so they compare with its numbers.
 - The core count is that of the machine you run the summary on.
 - `—` means no value. `<n> samples without <column>` counts samples whose reading failed; `~/Library/Logs/flow-load.log` says why. `<n> lines skipped` counts lines in the files read that are no sample, such as one cut off by a full disk.
-- A period without samples, a word that is no period, and a file that cannot be read are refusals: two lines on stderr and exit 1, not a crash. The `fix:` line says what to do: install the sampler, check whether it stopped (no sample for 15 minutes), or which days the log holds.
+- A period without samples, a word that is no period, and a file that cannot be read are refusals: two lines on stderr and exit 1, not a crash. The `fix:` line says what to do: install the sampler, check whether it stopped (no sample for 3 minutes), or which days the log holds.
 
 **Install**: from your clone, run `flow load install` and paste the lines it prints one at a time (if `~/Library/LaunchAgents` does not exist yet, `mkdir -p ~/Library/LaunchAgents` first). They write the plist, enable and start the LaunchAgent, check it, and turn it off again. Already installed? Run the turn-off lines first. From a session worktree `install` and `plist` refuse, because that worktree is removed later. `FLOW_STATE` and `FLOW_LOAD` go into the plist when they are set in that shell, as absolute paths.
 
-**When something fails**: a sample that works prints nothing. A reading that fails leaves its cells empty, writes two lines to `~/Library/Logs/flow-load.log` (what failed, `fix: …`), and the rest of the line is still written, exit 0. Only a line that cannot be written is exit 1. The log grows, by about 40 KB a day, only while a reading keeps failing: fix the reading, then empty the log with `: > ~/Library/Logs/flow-load.log`. When a file `has the header of another flow version`, move it aside as the message says; the next sample starts a new one.
+**When something fails**: a sample that works prints nothing. A reading that fails leaves its cells empty, writes two lines to `~/Library/Logs/flow-load.log` (what failed, `fix: …`), and the rest of the line is still written, exit 0. Only a line that cannot be written is exit 1. The log grows, by about 200 KB a day, only while a reading keeps failing: fix the reading, then empty the log with `: > ~/Library/Logs/flow-load.log`. When a file `has the header of another flow version`, move it aside as the message says; the next sample starts a new one.
 
 **Another interval**: change `SAMPLE_INTERVAL_S` in `lib/load.mjs`, then run the turn-off and install lines again.
 
