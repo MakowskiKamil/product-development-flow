@@ -190,6 +190,8 @@ Then edit `~/.product-dev-flow/playbooks/<name>/config.json`: set `repo`, `linea
 | `flow archiver [<name>]` | Stores the name of your archiver session in the state dir's `config.json`, for every repo on this Mac; without a name, prints it, or `no archiver configured`. An empty name, or one with a newline or control character, is refused. To remove it, delete the `archiver` key from `config.json` by hand. |
 | `flow load [<period>]` | Summarizes a period of the machine load log ([Load log](#load-log)); without a period, today. Periods: `today`, `yesterday`, `<n>d`, `YYYY-MM-DD`, `YYYY-MM`, `YYYY-MM-DD..YYYY-MM-DD`. |
 | `flow load sample \| plist \| install` | `sample` appends one line to this month's CSV file of the load log, `plist` prints the LaunchAgent that does so every minute, `install` prints the lines that install it. Nothing is installed for you. |
+| `flow dashboard [--port <n>] [--restart-on-update]` | Serves a page with the whole hierarchy and its statuses on this Mac, by default at `http://localhost:4680` ([Dashboard](#dashboard)). Runs until Ctrl-C. |
+| `flow dashboard snapshot` | Prints what the page shows as one JSON object and exits. Reads only, under the state lock, like `flow tree`. |
 
 `flow --help` lists the commands. Exit codes: 0 done, 1 refused or invalid, 2 claude failed. Every refusal prints what was wrong on its first stderr line and `fix: …` on its last.
 
@@ -327,6 +329,28 @@ peaks (5 highest load1):
 
 **Another interval**: change `SAMPLE_INTERVAL_S` in `lib/load.mjs`, then run the turn-off and install lines again.
 
+## Dashboard
+
+```sh
+flow dashboard
+```
+
+Then open `http://localhost:4680`: every initiative, its projects, their issues, and each issue's Build, Review and QA, with one status each. Tap a row to fold or unfold it; **Hide done** leaves out what is finished. The page is built for a phone and widens on a bigger screen. It only shows: nothing on it changes a session, and nothing it does writes to the state dir or calls `claude`.
+
+| Row | Planned | In progress | Done |
+| -- | -- | -- | -- |
+| Build, Review, QA | no session of that role yet | its newest session is `running` | its newest session is `done` or `archived` |
+| Issue | every step Planned | anything else | every step Done |
+| Project | phase `intake`, `spec` or `issues` | phase `running` | phase `closed` |
+| Initiative, Hygiene | nothing under it, or everything Planned | anything else | everything Done |
+
+- A status is what `flow` recorded, not what a session is doing: a build session stays `running` while its PR is reviewed, and a session archived before it finished counts as Done.
+- A step shows when the plan has it, or when a session of that role exists. An issue without a plan entry goes by the name of its first session. Issue sessions whose project folder is gone are under "Without a project". Initiative, project and hygiene sessions are not rows.
+- **How fresh**: the page asks every 5 seconds while its tab is visible, and the server reads the state dir again within 5 seconds of a `flow` command that changed it, else once a minute. The footer says how old the data is. After two minutes without a good read it becomes a warning, with the reason when there is one, and the page keeps the last tree.
+- **Who can open it**: only this Mac. The server listens on `127.0.0.1` and refuses requests addressed to any other name. There is no sign-in, so do not put a tunnel or a proxy in front of it.
+- **Port**: `--port <n>`, when 4680 is taken.
+- **Stop**: Ctrl-C, or close the terminal. With `--restart-on-update` the server also stops, with exit 0, when one of its own files changes, for a supervisor that starts it again; run by hand, leave it out.
+
 ## Layout
 
 ```
@@ -334,6 +358,8 @@ bin/flow.mjs            CLI entry: argument parsing, exit codes
 lib/                    state store and lock, ids and names, records, cards, playbooks, spawn,
                         the load log, LaunchAgent helpers, the private-terms guard, Claude Code internals
                         (lib/claudeJobs.mjs is the only reader of ~/.claude)
+lib/dashboard/          flow dashboard: the snapshot (snapshot.mjs) and the server (server.mjs)
+dashboard/              the dashboard's page; view.mjs works out its rows, for the browser and the tests
 templates/              system prompts (issue, coordinator), the card and the load log's LaunchAgent plist
 roles/<role>.md         role briefs (initiative, project, hygiene, build, review, qa), repo-agnostic
 playbooks/example/      the template playbook flow init --repo copies; your own playbooks live in
