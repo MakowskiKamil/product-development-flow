@@ -173,6 +173,7 @@ test("an allowed address signs in and sees the page", async (t) => {
   assert.match(cookiesOf(back).flow_session, /; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=7776000$/);
   const [exchange, person] = google.calls;
   assert.deepEqual(Object.fromEntries(exchange.options.body), { grant_type: "authorization_code", code: "made-up-code", client_id: "made-up-client-id", client_secret: "made-up-client-secret", redirect_uri: HOSTED_ENV.AUTH_REDIRECT_URI });
+  for (const { options } of google.calls) assert.equal(options.redirect, "manual"); // never followed: they carry the secret and the token
   assert.equal(person.options.headers.Authorization, "Bearer made-up-access-token");
 
   const page = await get(port, "/", pairOf(cookiesOf(back).flow_session));
@@ -183,22 +184,26 @@ test("an allowed address signs in and sees the page", async (t) => {
   assertNoSecret(lines.join("\n"));
 });
 
+// One sign-in that must fail: back on /login with this message, no session, the state
+// cookie gone and one log line, without a secret. Returns how often Google was asked.
+async function assertRefused(t, what, message, { answers = {}, ...way } = {}, logged) {
+  const google = fakeGoogle(answers);
+  const { port, lines } = await start(t, { google });
+  const back = await signIn(port, way);
+  assert.deepEqual([back.status, back.headers.location], [302, `/login?message=${message}`], what);
+  assert.equal(cookiesOf(back).flow_session, undefined, what);
+  assert.match(cookiesOf(back).flow_oauth_state, /Max-Age=0$/, what);
+  assert.equal(lines.length, 1, what);
+  assert.match(lines[0], logged, what);
+  assertNoSecret(lines.join("\n"));
+  return google.calls.length;
+}
+
 // protects: AC11: a missing, foreign, forged or old state, a cancelled sign-in, a failed exchange, an unverified address (also the text "true") and an address that is not on the list each end on /login with their own fixed message and without a session. AC17 for the log lines of all of them
 // fails_when: one of them gets a session, a reason from outside reaches the page, or the log names an address
 // no_claim: —
 test("every failed sign-in ends on /login with its message and no session", async (t) => {
-  const refused = async (what, message, { answers = {}, ...way } = {}, logged) => {
-    const google = fakeGoogle(answers);
-    const { port, lines } = await start(t, { google });
-    const back = await signIn(port, way);
-    assert.deepEqual([back.status, back.headers.location], [302, `/login?message=${message}`], what);
-    assert.equal(cookiesOf(back).flow_session, undefined, what);
-    assert.match(cookiesOf(back).flow_oauth_state, /Max-Age=0$/, what);
-    assert.equal(lines.length, 1, what);
-    assert.match(lines[0], logged, what);
-    assertNoSecret(lines.join("\n"));
-    return google.calls.length;
-  };
+  const refused = (...args) => assertRefused(t, ...args);
   const old = sign("state", "abc", Date.now() - 10 * 60_000, SECRET);
   const state = /^sign-in failed: the state is missing, old or another one$/;
   assert.equal(await refused("another state", "expired", { state: "abc" }, state), 0);
@@ -217,6 +222,30 @@ test("every failed sign-in ends on /login with its message and no session", asyn
     await refused("an unverified address", "google", { answers: { person: () => json(200, { email: "ada@example.com", email_verified }) } }, /^sign-in failed: Google has not verified the address of this account$/);
   }
   await refused("not on the list", "not-listed", { answers: { person: () => json(200, { email: "eve@example.com", email_verified: true }) } }, /^sign-in refused: [\w-]{12} is not on the list$/);
+});
+
+// protects: AC11: an answer from Google that is not the expected JSON ends on /login with "Google did not complete the sign-in", from the code exchange and from the address request alike: an HTML page (error or not), JSON null, a redirect, JSON without an error word, without the token or the address, and a connection that breaks or times out after the status. The log line names the status, never "undefined"
+// fails_when: a visitor gets the bare 500 page, the address is asked for without a token, or the log does not say what Google answered
+// no_claim: that Google ever answers like this
+test("an answer from Google that is not the expected JSON ends on /login", async (t) => {
+  const page = (status) => new Response("<html>made-up-code ada@example.com</html>", { status, headers: { "Content-Type": "text/html" } });
+  const breaksOff = (error) => new Response(new ReadableStream({ pull: (controller) => controller.error(error) }));
+  const answers = [
+    [() => page(502), "Google answered 502 without JSON"],
+    [() => page(200), "Google answered 200 without JSON"],
+    [() => json(500, null), "Google answered 500 without JSON"],
+    [() => json(200, null), "Google answered 200 without JSON"],
+    [() => new Response(null, { status: 302, headers: { Location: "https://made-up.example/" } }), "Google answered 302 without JSON"],
+    [() => json(500, {}), "Google answered 500"],
+    [() => json(400, { error: { message: "made-up-code" } }), "Google answered 400"],
+    [() => breaksOff(new DOMException("late", "TimeoutError")), "no answer in time"],
+    [() => breaksOff(Object.assign(new TypeError("made-up-access-token"), { cause: { code: "UND_ERR_SOCKET" } })), "UND_ERR_SOCKET"],
+  ];
+  const token = [...answers, [() => json(200, {}), "Google answered 200 without access_token"], [() => json(200, { access_token: 5 }), "Google answered 200 without access_token"], [() => json(200, { access_token: "" }), "Google answered 200 without access_token"]];
+  const person = [...answers, [() => json(200, { email_verified: true }), "Google answered 200 without email"], [() => json(200, { email: "", email_verified: true }), "Google answered 200 without email"]];
+  // The first request fails: the second one, which would carry the token, is not sent.
+  for (const [answer, line] of token) assert.equal(await assertRefused(t, line, "google", { answers: { token: answer } }, new RegExp(`^sign-in failed: the code exchange: ${line}$`)), 1);
+  for (const [answer, line] of person) assert.equal(await assertRefused(t, line, "google", { answers: { person: answer } }, new RegExp(`^sign-in failed: the address request: ${line}$`)), 2);
 });
 
 // protects: the sign-in page: the mock's words, one of the four fixed messages by its key, and nothing for another key; signing out clears the cookie and says so
