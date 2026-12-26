@@ -393,7 +393,7 @@ The LaunchAgent (below) passes on none of the sign-in's variables, so what it st
 
 ### Push settings
 
-`~/.product-dev-flow/dashboard.json` (`FLOW_DASHBOARD_CONFIG` names another file) holds `pushUrl`, the host's address with `/api/push`, and `pushToken`. Without the file nothing is pushed. A server with another state dir (`FLOW_STATE`) uses the same file, so set both variables for a trial run, or its tree replaces the real one on the host. The local server reads the file once, at its start, and refuses to start when other users can open the file (`chmod 600`) or when `pushUrl` is not `https` (`http` only for `localhost`).
+`~/.product-dev-flow/dashboard.json` (`FLOW_DASHBOARD_CONFIG` names another file) holds `pushUrl`, the host's address with `/api/push`, and `pushToken`. It lies next to the state dir, so a trial server on another state dir (`FLOW_STATE`) finds none and pushes nothing. Without the file nothing is pushed. The local server reads the file once, at its start, and refuses to start when other users can open the file (`chmod 600`) or when `pushUrl` is not `https` (`http` only for `localhost`).
 
 A changed tree goes out right after the build that found it; in between, every 30 seconds, only its hash, which tells the host that the Mac is alive. While builds fail nothing is sent, so the hosted page warns after two minutes. A push that fails is logged once and tried again with the next one:
 
@@ -452,7 +452,7 @@ Cards (`sessions/<slug>/card.md`) have six sections: 1 who you are, 2 role brief
 | -- | -- | -- |
 | `FLOW_STATE` | The state dir. | `~/.product-dev-flow/state` |
 | `FLOW_LOAD` | The load log's dir. | `load/` next to the state dir: `~/.product-dev-flow/load` |
-| `FLOW_DASHBOARD_CONFIG` | The dashboard's [push settings](#push-settings) file. `flow dashboard plist` passes it on to the LaunchAgent. | `~/.product-dev-flow/dashboard.json` |
+| `FLOW_DASHBOARD_CONFIG` | The dashboard's [push settings](#push-settings) file. `flow dashboard plist` passes it on to the LaunchAgent. | `dashboard.json` next to the state dir: `~/.product-dev-flow/dashboard.json` |
 | `FLOW_DASHBOARD_PUSH_TOKEN` | Hosted dashboard only: the token a push must carry. Its other variables are under [Hosting it](#hosting-it). | none: `--hosted` refuses to start |
 | `FLOW_CLAUDE` | The claude binary (the keeper's plist sets it to an absolute path). | `claude` on `PATH` |
 | `FLOW_CLAUDE_HOME` | Claude Code's home, where jobs, pins and the roster live. | `CLAUDE_CONFIG_DIR`, else `~/.claude` |
@@ -466,7 +466,7 @@ Cards (`sessions/<slug>/card.md`) have six sections: 1 who you are, 2 role brief
 | `FLOW_TEST_FAIL` | Tests only: makes a named step fail, to test rollback and failed readings. Ignored outside `node --test`. | unset |
 | `FLOW_UPDATE_FIXTURES` | Tests only: `1` rewrites `test/fixtures/cards/` and fails on purpose. | unset |
 
-Tests set `FLOW_STATE`, `FLOW_CLAUDE`, `FLOW_CLAUDE_HOME`, `FLOW_PLAYBOOKS`, `FLOW_ROLES`, `FLOW_DASHBOARD_CONFIG` and `FLOW_NOW` to temp paths; under `node --test` a missing `FLOW_STATE`, `FLOW_CLAUDE` or `FLOW_CLAUDE_HOME` is refused. Tests of the two playbook directories leave `FLOW_PLAYBOOKS` unset and set `HOME` to a temp path instead (under `node --test`, a `HOME` outside the temp dir without `FLOW_PLAYBOOKS` is refused).
+Tests set `FLOW_STATE`, `FLOW_CLAUDE`, `FLOW_CLAUDE_HOME`, `FLOW_PLAYBOOKS`, `FLOW_ROLES` and `FLOW_NOW` to temp paths; under `node --test` a missing `FLOW_STATE`, `FLOW_CLAUDE` or `FLOW_CLAUDE_HOME` is refused. Tests of the two playbook directories leave `FLOW_PLAYBOOKS` unset and set `HOME` to a temp path instead (under `node --test`, a `HOME` outside the temp dir without `FLOW_PLAYBOOKS` is refused).
 
 ## Troubleshooting
 

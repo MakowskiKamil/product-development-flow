@@ -67,7 +67,7 @@ test("flow dashboard plist has no port and no environment when nothing is set", 
   const ctx = setup(t);
   const main = checkout(ctx, "main-checkout");
   // Outside the test context, as the owner runs it: there flow needs no FLOW_STATE.
-  const result = main.run(["plist"], { FLOW_STATE: undefined, FLOW_DASHBOARD_CONFIG: undefined, NODE_TEST_CONTEXT: undefined });
+  const result = main.run(["plist"], { FLOW_STATE: undefined, NODE_TEST_CONTEXT: undefined });
   assert.equal(result.status, 0, result.stderr);
   assert.doesNotMatch(result.stdout, /<key>EnvironmentVariables|—|~|\{\{/);
   assert.deepEqual(stringsOf(result.stdout).slice(3, -2), ["dashboard", "--restart-on-update"]);

@@ -7,7 +7,7 @@ import http from "node:http";
 import path from "node:path";
 import test from "node:test";
 import { sign } from "../lib/dashboard/auth.mjs";
-import { createPusher, createReceiver, readPushSettings, writePushConfig } from "../lib/dashboard/push.mjs";
+import { createPusher, createReceiver, readPushSettings, settingsFile, writePushConfig } from "../lib/dashboard/push.mjs";
 import { createHandler, createStore, loadPage } from "../lib/dashboard/server.mjs";
 import { HOSTED_ENV, assertNoSecret, request, startFlow, until } from "./dashboard-helpers.mjs";
 import { assertRefusal, setup } from "./helpers.mjs";
@@ -219,7 +219,7 @@ test("a failed push is logged once and tried again when due", async () => {
 test("a settings file others can read, or an http address, is refused", async (t) => {
   const ctx = setup(t);
   ctx.init();
-  const file = ctx.env.FLOW_DASHBOARD_CONFIG;
+  const file = path.join(ctx.root, "dashboard.json");
   assert.equal(readPushSettings(file), null);
   const write = (value, mode = 0o600) => {
     fs.rmSync(file, { force: true });
@@ -245,6 +245,42 @@ test("a settings file others can read, or an http address, is refused", async (t
   const result = ctx.run(["dashboard", "--port", "0"]);
   assertRefusal(result, { first: /^flow dashboard: .*dashboard\.json holds a secret and other users can open it$/, fix: /chmod 600/ });
   assertNoSecret(result.stderr);
+});
+
+// protects: the settings file lies next to the state dir, FLOW_DASHBOARD_CONFIG names another; a server on a scratch state dir does not read the one in the home folder, neither under node --test nor as a person runs it; under node --test without FLOW_STATE the path is refused
+// fails_when: a trial server replaces the tree on the real host, or a test can reach the real settings
+// no_claim: —
+test("the settings file follows the state dir and is never the home folder's", async (t) => {
+  const ctx = setup(t);
+  ctx.init();
+  const home = path.join(ctx.root, "home");
+  const inHome = path.join(home, ".product-dev-flow", "dashboard.json");
+  fs.mkdirSync(path.dirname(inHome), { recursive: true });
+  fs.writeFileSync(inHome, "read by mistake", { mode: 0o644 }); // whoever reads it refuses to start
+
+  const saved = { HOME: process.env.HOME, FLOW_STATE: process.env.FLOW_STATE, FLOW_DASHBOARD_CONFIG: process.env.FLOW_DASHBOARD_CONFIG };
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  process.env.HOME = home;
+  delete process.env.FLOW_DASHBOARD_CONFIG;
+  process.env.FLOW_STATE = ctx.state;
+  assert.equal(settingsFile(), path.join(ctx.root, "dashboard.json"));
+  assert.equal(readPushSettings(), null);
+  process.env.FLOW_DASHBOARD_CONFIG = path.join(ctx.root, "other.json");
+  assert.equal(settingsFile(), path.join(ctx.root, "other.json"));
+  delete process.env.FLOW_DASHBOARD_CONFIG;
+  delete process.env.FLOW_STATE;
+  assert.throws(() => settingsFile(), { what: "running under node --test without FLOW_STATE" });
+
+  const env = { HOME: home, NODE_TEST_CONTEXT: "" };
+  await startFlow(t, ctx, [], { env }); // starts: it did not read the file in the home folder
+  // The same file does stop a server whose state dir is the home folder's.
+  const real = ctx.run(["dashboard", "--port", "0"], { ...env, FLOW_STATE: "" });
+  assertRefusal(real, { first: /home\/\.product-dev-flow\/dashboard\.json holds a secret and other users can open it$/ });
 });
 
 // protects: AC15: push-config writes the file with mode 600 and a new random token, whatever the umask, prints the token once with the name of its variable, and what it wrote is accepted by the server; it never writes over a file; an address that is no hosted dashboard's is refused
@@ -276,7 +312,7 @@ test("writePushConfig() writes a private file once and prints the token once", (
 // no_claim: a session that sets up a terminal on purpose
 test("push-config runs only in a terminal", (t) => {
   const ctx = setup(t);
-  const file = ctx.env.FLOW_DASHBOARD_CONFIG;
+  const file = path.join(ctx.root, "dashboard.json");
   const result = ctx.run(["dashboard", "push-config", "https://dash.example"]);
   assertRefusal(result, { first: /^flow dashboard: push-config prints a secret, so it only runs in a terminal$/ });
   assert.equal(result.stdout, "");
@@ -300,7 +336,7 @@ test("a local server pushes its tree to a hosted one", async (t) => {
   ctx.init();
   ctx.seed({ "initiatives/I-1/initiative.json": { id: "I-1", name: "One" } });
   const commits = ctx.commits().length;
-  fs.writeFileSync(ctx.env.FLOW_DASHBOARD_CONFIG, JSON.stringify({ pushUrl: `http://localhost:${hosted.port}/api/push`, pushToken: TOKEN }), { mode: 0o600 });
+  fs.writeFileSync(path.join(ctx.root, "dashboard.json"), JSON.stringify({ pushUrl: `http://localhost:${hosted.port}/api/push`, pushToken: TOKEN }), { mode: 0o600 });
   const local = await startFlow(t, ctx);
   await until("the pushed tree", async () => (await seen("/api/status")).hash);
   assert.equal((await seen("/api/tree")).tree[0].title, "One");
