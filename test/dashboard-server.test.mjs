@@ -1,27 +1,13 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import test from "node:test";
 import { createHandler, createLoop, createStore, loadPage, runSnapshot } from "../lib/dashboard/server.mjs";
-import { FLOW, ROOT, assertRefusal, setup } from "./helpers.mjs";
+import { request, startFlow, until } from "./dashboard-helpers.mjs";
+import { ROOT, assertRefusal, setup } from "./helpers.mjs";
 
 const SNAPSHOT = { format: 1, generatedAt: "2026-10-26T09:00:00Z", hash: "abc", tree: [] };
-
-// One request, sent as written: fetch() would clean up a path like /../app.js.
-function request(port, route, { method = "GET", headers = {} } = {}) {
-  return new Promise((resolve, reject) => {
-    const outgoing = http.request({ host: "127.0.0.1", port, path: route, method, headers, agent: false }, (response) => {
-      let body = "";
-      response.setEncoding("utf8");
-      response.on("data", (chunk) => (body += chunk));
-      response.on("end", () => resolve({ status: response.statusCode, headers: response.headers, body }));
-    });
-    outgoing.on("error", reject);
-    outgoing.end();
-  });
-}
 
 // A server on a free port with a store the test fills itself.
 async function serve(t, options = {}) {
@@ -33,28 +19,6 @@ async function serve(t, options = {}) {
     server.closeAllConnections();
   });
   return { store, port: server.address().port };
-}
-
-async function until(what, check, timeoutMs = 30_000) {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const value = await check();
-    if (value) return value;
-    if (Date.now() > deadline) throw new Error(`${what}: not within ${timeoutMs} ms`);
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-}
-
-// The real command on a free port. flow: another copy of bin/flow.mjs.
-async function startFlow(t, ctx, args = [], { flow = FLOW } = {}) {
-  const child = spawn(process.execPath, [flow, "dashboard", "--port", "0", ...args], { env: ctx.env });
-  t.after(() => child.kill("SIGKILL"));
-  const out = { stdout: "", stderr: "" };
-  child.stdout.on("data", (chunk) => (out.stdout += chunk));
-  child.stderr.on("data", (chunk) => (out.stderr += chunk));
-  const exited = new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal, ...out, at: Date.now() })));
-  const match = await until("the start line", () => out.stdout.match(/^flow dashboard: http:\/\/localhost:(\d+)\n/));
-  return { child, port: Number(match[1]), exited };
 }
 
 const statusOf = async (port) => JSON.parse((await request(port, "/api/status")).body);
@@ -118,7 +82,7 @@ test("the server answers its routes with their headers", async (t) => {
 
 // protects: AC4 and AC21's file-name half: only localhost, 127.0.0.1 and [::1] with the server's own port pass as Host; a name outside the page's files is 404, also when it leaves the folder or names a real file of the repo
 // fails_when: another site's name, a missing or another port gets data, or a path reaches a file by its name on disk
-// no_claim: the 403 for a cross-site POST (it comes with the first POST route)
+// no_claim: —
 test("a foreign Host is 403 and an unknown file name is 404", async (t) => {
   const { store, port } = await serve(t);
   store.put(SNAPSHOT);
@@ -135,9 +99,9 @@ test("a foreign Host is 403 and an unknown file name is 404", async (t) => {
   }
 });
 
-// protects: the seams for a hosted server: with mode "hosted" any Host is answered and the status says hosted; a wall stands before every route but /healthz, and what it answers is final
+// protects: createHandler() on its own: with mode "hosted" any Host is answered and the status says hosted; a wall stands before every route but /healthz, and what it answers is final
 // fails_when: a route is served past the wall, or /healthz is not
-// no_claim: any sign-in: there is none yet, and no command starts this mode
+// no_claim: the sign-in itself (dashboard-auth.test.mjs)
 test("createHandler() has a hosted mode and a place for a sign-in", async (t) => {
   const seen = [];
   const wall = async (incoming, response, route) => {
@@ -220,6 +184,33 @@ test("a missing change marker counts as a change every 30 s", async () => {
   assert.equal(await loop.at(60_000), true);
   await loop.finish();
   assert.equal(await loop.at(65_000, "back"), true);
+});
+
+// protects: AC21: a POST that the browser marks as coming from another site is 403, on a route that exists and on one that does not; one from the page itself, or from a program that sends no such header, is judged by its route
+// fails_when: another site's form or script can post here
+// no_claim: a browser so old that it does not send Sec-Fetch-Site (the session cookie is SameSite=Lax, and the push needs its token)
+test("a cross-site POST is 403", async (t) => {
+  const taken = [];
+  const { port } = await serve(t, { receive: async (incoming, response) => response.end(String(taken.push(incoming.url))) });
+  const post = async (route, site) => (await request(port, route, { method: "POST", headers: site ? { "Sec-Fetch-Site": site } : {} })).status;
+  for (const site of ["cross-site", "same-site", "made-up"]) for (const route of ["/api/push", "/", "/nothing"]) assert.equal(await post(route, site), 403, `${route} ${site}`);
+  assert.deepEqual(taken, []);
+  for (const site of ["same-origin", "none", null]) assert.equal(await post("/api/push", site), 200, String(site));
+  assert.equal(await post("/", "same-origin"), 405);
+});
+
+// protects: an error inside a route is a 500 without details and one log line, and the server goes on
+// fails_when: one broken request ends the server
+// no_claim: —
+test("an error in one request does not stop the server", async (t) => {
+  const lines = [];
+  const wall = async () => {
+    throw new TypeError("with a detail");
+  };
+  const { port } = await serve(t, { wall, log: (line) => lines.push(line) });
+  const answer = await request(port, "/");
+  assert.deepEqual([answer.status, answer.body, lines], [500, "error\n", ["a request failed: TypeError"]]);
+  assert.equal((await request(port, "/healthz")).status, 200);
 });
 
 // protects: AC5: a failed build keeps the last good snapshot and its age and puts the error into the status; the next good build clears it; a failing build is tried again once the last good one is 60 s old

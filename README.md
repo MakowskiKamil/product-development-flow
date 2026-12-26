@@ -191,6 +191,8 @@ Then edit `~/.product-dev-flow/playbooks/<name>/config.json`: set `repo`, `linea
 | `flow load [<period>]` | Summarizes a period of the machine load log ([Load log](#load-log)); without a period, today. Periods: `today`, `yesterday`, `<n>d`, `YYYY-MM-DD`, `YYYY-MM`, `YYYY-MM-DD..YYYY-MM-DD`. |
 | `flow load sample \| plist \| install` | `sample` appends one line to this month's CSV file of the load log, `plist` prints the LaunchAgent that does so every minute, `install` prints the lines that install it. Nothing is installed for you. |
 | `flow dashboard [--port <n>] [--restart-on-update]` | Serves a page with the whole hierarchy and its statuses on this Mac, by default at `http://localhost:4680` ([Dashboard](#dashboard)). Runs until Ctrl-C. |
+| `flow dashboard --hosted [--port <n>]` | The same page on a host, behind a Google sign-in, showing what a Mac pushes ([Hosting it](#hosting-it)). Refuses to start without its variables. |
+| `flow dashboard push-config <url>` | Sets this Mac up to push to a hosted dashboard: writes `~/.product-dev-flow/dashboard.json` with a new token and prints the token once. Only in a terminal; never over an existing file. |
 | `flow dashboard snapshot` | Prints what the page shows as one JSON object and exits. Reads only, under the state lock, like `flow tree`. |
 | `flow dashboard plist \| install [--port <n>]` | `plist` prints the LaunchAgent that keeps the dashboard running, `install` prints the lines that install it. Nothing is installed for you. |
 
@@ -348,11 +350,63 @@ Then open `http://localhost:4680`: every initiative, its projects, their issues,
 - A status is what `flow` recorded, not what a session is doing: a build session stays `running` while its PR is reviewed, and a session archived before it finished counts as Done.
 - A step shows when the plan has it, or when a session of that role exists. An issue without a plan entry goes by the name of its first session. Issue sessions whose project folder is gone are under "Without a project". Initiative, project and hygiene sessions are not rows.
 - **How fresh**: the page asks every 5 seconds while its tab is visible, and the server reads the state dir again within 5 seconds of a `flow` command that changed it, else once a minute. The footer says how old the data is. After two minutes without a good read it becomes a warning, with the reason when there is one, and the page keeps the last tree.
-- **Who can open it**: only this Mac. The server listens on `127.0.0.1` and refuses requests addressed to any other name. There is no sign-in, so do not put a tunnel or a proxy in front of it.
+- **Who can open it**: only this Mac. The server listens on `127.0.0.1` and refuses requests addressed to any other name. There is no sign-in unless you turn it on, so put no tunnel or proxy in front of it without `AUTH_MODE=google` (below).
 - **Port**: `--port <n>`, when 4680 is taken.
 - **Stop**: Ctrl-C, or close the terminal. With `--restart-on-update` the server also stops, with exit 0, when one of its own files changes, for a supervisor that starts it again; run by hand, leave it out.
 
-**Keep it running** (macOS, optional): from your clone, run `flow dashboard install` (add `--port <n>` for another port) and paste the lines it prints one at a time (if `~/Library/LaunchAgents` does not exist yet, `mkdir -p ~/Library/LaunchAgents` first). They write the plist of the LaunchAgent `com.product-dev-flow.dashboard`, enable and start it, check it, and turn it off again. The server then starts at login, comes back when it ends, and starts its new code after a pull. Already installed? Run the turn-off lines first. From a session worktree `install` and `plist` refuse, because that worktree is removed later. `FLOW_STATE` and `FLOW_DASHBOARD_CONFIG` go into the plist when they are set in that shell, as absolute paths. The log is `~/Library/Logs/flow-dashboard.log`; when the port is taken, launchd tries again every 10 seconds and each try adds two lines to it.
+### Three ways to run it
+
+| Way | Command | What it shows | Sign-in |
+| -- | -- | -- | -- |
+| Local | `flow dashboard` | this Mac's state dir | none; answers this Mac only |
+| Hosted | `flow dashboard --hosted`, on any host that runs Node 22 with HTTPS | the last snapshot a Mac pushed | Google, always |
+| Local behind your own tunnel | `AUTH_MODE=google flow dashboard` | this Mac's state dir | Google |
+
+The Mac that runs the sessions always runs the local way; with push settings it also sends its snapshots to the hosted one. The Mac calls the host, never the other way round, so nothing on the Mac is reachable from outside.
+
+What leaves the Mac: the names, ids and statuses of initiatives, projects, issues and steps, and nothing else. They travel over HTTPS and stay in the host's memory, never on its disk. Whoever controls the host, or holds the push token, can read or replace them.
+
+The LaunchAgent (below) passes on none of the sign-in's variables, so what it starts answers this Mac only.
+
+### Hosting it
+
+1. **Host**: deploy this repo with the start command `node bin/flow.mjs dashboard --hosted` and the health check `/healthz`. There is nothing to install or build. Run one instance: each keeps its own snapshot. The host must provide HTTPS and pass the caller's address in `X-Forwarded-For`.
+2. **Google**: in a Google Cloud project, create an OAuth client of the type "Web application" with the redirect address `https://<domain>/auth/google/callback`.
+3. **Push token**: on the Mac, in a terminal, run `flow dashboard push-config https://<domain>`. It prints the token for `FLOW_DASHBOARD_PUSH_TOKEN` once.
+4. **Variables**: set these on the host. A missing or malformed one stops the start and is named in the host's log, without its value.
+5. **Mac**: restart `flow dashboard`. It logs `push: ok`, and the page shows the tree instead of "Waiting for the Mac".
+
+| Variable | Value |
+| -- | -- |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | from the OAuth client |
+| `AUTH_REDIRECT_URI` | `https://<domain>/auth/google/callback`, exactly as given to Google |
+| `AUTH_ALLOWED_EMAILS` | the addresses that may sign in, separated by commas |
+| `AUTH_SESSION_SECRET` | 32 bytes or more, e.g. from `openssl rand -base64 32`; it signs the session cookies |
+| `FLOW_DASHBOARD_PUSH_TOKEN` | from `push-config`; 32 characters or more. Hosted only |
+| `AUTH_SESSION_NOT_BEFORE` | optional: a time such as `2026-01-31T09:00:00Z`; sessions signed before it end. A time in the future is refused at the start: until then nobody could stay signed in |
+| `AUTH_MODE` | `google` turns the sign-in on for a local server. A hosted one always has it, and refuses to start with `off` |
+| `PORT` | hosted only: the port to listen on; it wins over `--port` |
+
+- **Sessions** last 90 days and start over while in use. An address taken off the list is out at once; to end every session, change `AUTH_SESSION_SECRET` or set `AUTH_SESSION_NOT_BEFORE`.
+- **Without a session** only `/login`, its style, the two Google routes and `/healthz` answer. The sign-in routes take 30 requests a minute per address.
+- **The log** shows a sign-in as a short code made from the address, never the address.
+
+### Push settings
+
+`~/.product-dev-flow/dashboard.json` (`FLOW_DASHBOARD_CONFIG` names another file) holds `pushUrl`, the host's address with `/api/push`, and `pushToken`. It lies next to the state dir, so a trial server on another state dir (`FLOW_STATE`) finds none and pushes nothing. Without the file nothing is pushed. The local server reads the file once, at its start, and refuses to start when other users can open the file (`chmod 600`) or when `pushUrl` is not `https` (`http` only for `localhost`).
+
+A changed tree goes out right after the build that found it; in between, every 30 seconds, only its hash, which tells the host that the Mac is alive. While builds fail nothing is sent, so the hosted page warns after two minutes. A push that fails is logged once and tried again with the next one:
+
+| Log line | What to do |
+| -- | -- |
+| `push: failed, the host does not know this token` | The host's `FLOW_DASHBOARD_PUSH_TOKEN` is not the `pushToken` in the file. For a new one, move the file away and run `push-config` again. |
+| `push: failed, the host reads format …` | The host and the Mac run different versions of `flow`: update the older one. |
+| `push: failed, the host redirects to another address (…)` | `pushUrl` is not the host's final address, e.g. the domain without its `www`. Put the final one, with `/api/push`, into the file and restart `flow dashboard`. The push never follows a redirect, so the token goes nowhere else. |
+| `push: failed, ENOTFOUND`, `ECONNREFUSED`, `no answer in time` | The host is down, or `pushUrl` is wrong. |
+
+### Keep it running
+
+On macOS, optional: from your clone, run `flow dashboard install` (add `--port <n>` for another port) and paste the lines it prints one at a time (if `~/Library/LaunchAgents` does not exist yet, `mkdir -p ~/Library/LaunchAgents` first). They write the plist of the LaunchAgent `com.product-dev-flow.dashboard`, enable and start it, check it, and turn it off again. The server then starts at login, comes back when it ends, and starts its new code after a pull. Already installed? Run the turn-off lines first. From a session worktree `install` and `plist` refuse, because that worktree is removed later. `FLOW_STATE` and `FLOW_DASHBOARD_CONFIG` go into the plist when they are set in that shell, as absolute paths. The log is `~/Library/Logs/flow-dashboard.log`; when the port is taken, launchd tries again every 10 seconds and each try adds two lines to it.
 
 ## Layout
 
@@ -361,8 +415,9 @@ bin/flow.mjs            CLI entry: argument parsing, exit codes
 lib/                    state store and lock, ids and names, records, cards, playbooks, spawn,
                         the load log, LaunchAgent helpers, the private-terms guard, Claude Code internals
                         (lib/claudeJobs.mjs is the only reader of ~/.claude)
-lib/dashboard/          flow dashboard: the snapshot (snapshot.mjs), the server (server.mjs) and
-                        its LaunchAgent (agent.mjs)
+lib/dashboard/          flow dashboard: the snapshot (snapshot.mjs), the servers (server.mjs), the sign-in
+                        (auth.mjs), the push to a hosted server (push.mjs), what they share (http.mjs)
+                        and the LaunchAgent (agent.mjs)
 dashboard/              the dashboard's page; view.mjs works out its rows, for the browser and the tests
 templates/              system prompts (issue, coordinator), the card, and the LaunchAgent plists of the load
                         log and the dashboard
@@ -388,7 +443,7 @@ config.json                                     {defaultPlaybook, archiver}
 .lock                                           held while a command writes
 ```
 
-Next to the state dir, in no git repo: `~/.product-dev-flow/load/<YYYY-MM>.csv`, the [load log](#load-log).
+Next to the state dir, in no git repo: `~/.product-dev-flow/load/<YYYY-MM>.csv`, the [load log](#load-log), and `~/.product-dev-flow/dashboard.json`, the dashboard's [push settings](#push-settings).
 
 Cards (`sessions/<slug>/card.md`) have six sections: 1 who you are, 2 role brief (`roles/<role>.md`), 3 playbook (`common.md` + `<role>.md`), 4 notes (the project's, or the initiative's), 5 the plan entry's notes, waits and merge setting (issue sessions only), 6 links (Linear issue, spec, PR). A missing brief or playbook file shows `—`.
 
@@ -398,7 +453,8 @@ Cards (`sessions/<slug>/card.md`) have six sections: 1 who you are, 2 role brief
 | -- | -- | -- |
 | `FLOW_STATE` | The state dir. | `~/.product-dev-flow/state` |
 | `FLOW_LOAD` | The load log's dir. | `load/` next to the state dir: `~/.product-dev-flow/load` |
-| `FLOW_DASHBOARD_CONFIG` | The dashboard's settings file. `flow dashboard plist` passes it on to the LaunchAgent. | `~/.product-dev-flow/dashboard.json` |
+| `FLOW_DASHBOARD_CONFIG` | The dashboard's [push settings](#push-settings) file. `flow dashboard plist` passes it on to the LaunchAgent. | `dashboard.json` next to the state dir: `~/.product-dev-flow/dashboard.json` |
+| `FLOW_DASHBOARD_PUSH_TOKEN` | Hosted dashboard only: the token a push must carry. Its other variables are under [Hosting it](#hosting-it). | none: `--hosted` refuses to start |
 | `FLOW_CLAUDE` | The claude binary (the keeper's plist sets it to an absolute path). | `claude` on `PATH` |
 | `FLOW_CLAUDE_HOME` | Claude Code's home, where jobs, pins and the roster live. | `CLAUDE_CONFIG_DIR`, else `~/.claude` |
 | `FLOW_PLAYBOOKS` | The playbooks dir. Replaces both places playbooks are searched (`~/.product-dev-flow/playbooks/` first, then the clone's `playbooks/`). | unset: both places |

@@ -116,6 +116,17 @@ button[aria-expanded="true"] .arrow { transform: rotate(90deg); }
 footer { padding: 0 4px; font-size: 13px; color: #5f5f5a; overflow-wrap: anywhere; }
 footer.warning { color: #9a3412; font-weight: 500; }
 
+/* The sign-in page: one card in the middle of the screen. */
+.sign-in { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 24px 16px; font-size: 14px; line-height: 1.45; }
+.sign-in main { flex: 0 1 380px; gap: 16px; margin: 0; padding: 28px; background: #ffffff; border: 1px solid #e2e2dd; border-radius: 10px; }
+.sign-in h1 { flex: none; }
+.sign-in p { margin: 0; color: #5f5f5a; }
+.sign-in .small { font-size: 12.5px; }
+.sign-in .message { padding: 10px 12px; border-radius: 8px; background: #fde3e1; color: #9b1c1c; font-size: 13px; }
+.sign-in .quiet { background: #eeeeea; color: #33332f; }
+.sign-in a { display: flex; align-items: center; justify-content: center; min-height: 44px; border-radius: 8px; background: #1c1c1a; color: #ffffff; font-weight: 600; text-decoration: none; }
+.sign-in a:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+
 @media (min-width: 720px) {
   main { max-width: 960px; padding: 20px 32px 40px; }
 

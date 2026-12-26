@@ -30,7 +30,7 @@ const COMMANDS = {
   archive: { usage: "flow archive <slug>", run: archiveCommand },
   archiver: { usage: "flow archiver [<name>]", run: archiverCommand },
   load: { usage: "flow load [<period>] | flow load sample | flow load plist | flow load install", run: loadCommand },
-  dashboard: { usage: "flow dashboard [--port <n>] [--restart-on-update] | flow dashboard snapshot | flow dashboard plist [--port <n>] | flow dashboard install [--port <n>]", run: dashboardCommand },
+  dashboard: { usage: "flow dashboard [--port <n>] [--restart-on-update] | flow dashboard --hosted [--port <n>] | flow dashboard snapshot | flow dashboard push-config <url> | flow dashboard plist [--port <n>] | flow dashboard install [--port <n>]", run: dashboardCommand },
 };
 
 function commandList() {
@@ -198,13 +198,13 @@ function loadSampleCommand() {
   }
 }
 
-const DASHBOARD_OPTIONS = { port: { type: "string" }, "restart-on-update": { type: "boolean" } };
+const DASHBOARD_OPTIONS = { port: { type: "string" }, "restart-on-update": { type: "boolean" }, hosted: { type: "boolean" } };
 
 // Print the LaunchAgent and the lines that install it (lib/dashboard/agent.mjs).
 const DASHBOARD_AGENT_WORDS = ["plist", "install"];
 
-function parsePort(text) {
-  if (!/^\d{1,5}$/.test(text) || Number(text) > 65535) fail(`--port ${JSON.stringify(text)} is not a port number`, "use a number up to 65535, e.g. --port 4681");
+function parsePort(text, name) {
+  if (!/^\d{1,5}$/.test(text) || Number(text) > 65535) fail(`${name} ${JSON.stringify(text)} is not a port number`, "use a number up to 65535, e.g. --port 4681");
   return Number(text);
 }
 
@@ -213,6 +213,7 @@ async function dashboardCommand(argv) {
   const usage = COMMANDS.dashboard.usage;
   const { values, positionals } = parse(argv, DASHBOARD_OPTIONS, usage);
   const [word, ...rest] = positionals;
+  if (word === "push-config") return pushConfigCommand(rest, values, usage);
   if (word !== undefined && word !== "snapshot" && !DASHBOARD_AGENT_WORDS.includes(word)) fail(`unexpected argument ${JSON.stringify(word)}`, `usage: ${usage}`);
   if (rest.length) fail(`unexpected argument ${JSON.stringify(rest[0])}`, `usage: ${usage}`);
   if (word === "snapshot") {
@@ -221,8 +222,9 @@ async function dashboardCommand(argv) {
     console.log(JSON.stringify(snapshot()));
     return;
   }
-  const port = values.port === undefined ? undefined : parsePort(values.port);
+  let port = values.port === undefined ? undefined : parsePort(values.port, "--port");
   if (DASHBOARD_AGENT_WORDS.includes(word)) {
+    if (values.hosted) fail(`--hosted is not an option of flow dashboard ${word}: the LaunchAgent is for the Mac that runs the sessions`, `usage: ${usage}`);
     if (values["restart-on-update"]) fail(`--restart-on-update is not an option of flow dashboard ${word}: the LaunchAgent always has it`, `usage: ${usage}`);
     const agent = await import("../lib/dashboard/agent.mjs");
     if (word === "plist") process.stdout.write(agent.plist({ port }));
@@ -230,10 +232,13 @@ async function dashboardCommand(argv) {
     return;
   }
 
-  const { startDashboard } = await import("../lib/dashboard/server.mjs");
+  if (values.hosted && values["restart-on-update"]) fail("--restart-on-update is not an option of flow dashboard --hosted", "leave it out: a host restarts the server itself");
+  // A host says in PORT where it will look for the server.
+  if (values.hosted && process.env.PORT) port = parsePort(process.env.PORT, "PORT");
+  const { startDashboard, startHosted } = await import("../lib/dashboard/server.mjs");
   // WHY process.exit: a snapshot child may still be waiting for the state lock, for up to
   // 45 s. It is left to end by itself: killed while it reads, it would leave its lock behind.
-  const server = await startDashboard({
+  const server = await (values.hosted ? startHosted : startDashboard)({
     port, // undefined: the default port
     restartOnUpdate: values["restart-on-update"],
     onUpdate: () => {
@@ -248,7 +253,16 @@ async function dashboardCommand(argv) {
   // The server runs until it is told to stop, so here the signals flow otherwise ignores count.
   // SIGHUP too: a closed terminal must not leave a server behind.
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, stop);
-  console.log(`flow dashboard: http://localhost:${server.port}`);
+  console.log(`flow dashboard: http://localhost:${server.port}${server.isWalled ? " (behind the Google sign-in)" : ""}`);
+}
+
+async function pushConfigCommand(args, values, usage) {
+  const [address, ...rest] = args;
+  for (const option of Object.keys(values)) fail(`--${option} is not an option of flow dashboard push-config`, `usage: ${usage}`);
+  if (address === undefined) fail("push-config has no address", "flow dashboard push-config <url of the hosted dashboard>");
+  if (rest.length) fail(`unexpected argument ${JSON.stringify(rest[0])}`, `usage: ${usage}`);
+  const { writePushConfig } = await import("../lib/dashboard/push.mjs");
+  console.log(writePushConfig(address, { isTerminal: Boolean(process.stdin.isTTY && process.stdout.isTTY) }).join("\n"));
 }
 
 function planCommand(argv) {

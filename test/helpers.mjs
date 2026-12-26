@@ -72,7 +72,8 @@ export function setup(t, { home = false } = {}) {
   const state = path.join(root, "state");
   const fakeLog = path.join(root, "fake-claude.log");
   const env = { ...process.env };
-  for (const key of Object.keys(env)) if (key.startsWith("FLOW_") || key.startsWith("FAKE_CLAUDE")) delete env[key];
+  // Everything flow reads, the dashboard's sign-in included: the shell may have it set for another app.
+  for (const key of Object.keys(env)) if (/^(FLOW_|FAKE_CLAUDE|AUTH_|GOOGLE_|PORT$)/.test(key)) delete env[key];
   Object.assign(env, {
     FLOW_STATE: state,
     FLOW_CLAUDE: FAKE_CLAUDE,
