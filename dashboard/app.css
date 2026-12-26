@@ -1,0 +1,136 @@
+/* Built for a phone (390 px); the one rule at the end is for screens of 720 px and up. */
+
+* { box-sizing: border-box; }
+
+html {
+  color-scheme: light;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: #f6f6f3;
+  color: #1c1c1a;
+  font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+/* display would win over the hidden attribute */
+[hidden] { display: none !important; }
+
+.defs { position: absolute; width: 0; height: 0; }
+
+main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 20px 12px 40px;
+}
+
+header { display: flex; align-items: center; gap: 12px; padding: 0 4px; }
+
+h1 { flex: 1 1 auto; margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }
+
+label {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  font-size: 14px;
+  color: #33332f;
+  cursor: pointer;
+}
+
+input { width: 20px; height: 20px; margin: 0; }
+
+button:focus-visible, input:focus-visible { outline: 2px solid #1d4ed8; outline-offset: -2px; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 0 4px; font-size: 13px; color: #33332f; }
+.legend span { display: flex; align-items: center; gap: 6px; }
+.legend svg { flex: none; width: 16px; height: 16px; }
+
+#note {
+  margin: 0;
+  padding: 24px 12px;
+  background: #ffffff;
+  border: 1px solid #e2e2dd;
+  border-radius: 12px;
+  color: #5f5f5a;
+  text-align: center;
+}
+
+#rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: #ffffff;
+  border: 1px solid #e2e2dd;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+li { border-top: 1px solid #efefeb; }
+li[data-depth="0"] { border-top-color: #d9d9d3; }
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  padding: 8px 12px;
+  background: none;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+}
+button.row { cursor: pointer; }
+
+/* 18 px per level */
+li[data-depth="1"] .row { padding-left: 30px; }
+li[data-depth="2"] .row { padding-left: 48px; }
+li[data-depth="3"] .row { padding-left: 66px; }
+
+.mark { flex: none; width: 18px; height: 18px; }
+
+.name { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.title { overflow-wrap: anywhere; }
+.code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; color: #5f5f5a; }
+.code:empty { display: none; }
+
+li[data-kind="initiative"] .title { font-size: 17px; font-weight: 700; }
+li[data-kind="project"] .title { font-size: 16px; font-weight: 600; }
+li[data-kind="issue"] .title { font-weight: 500; }
+li[data-status="Done"] .title { color: #5f5f5a; }
+
+.word { display: none; }
+
+.arrow { flex: none; width: 14px; height: 14px; }
+button[aria-expanded="true"] .arrow { transform: rotate(90deg); }
+
+footer { padding: 0 4px; font-size: 13px; color: #5f5f5a; overflow-wrap: anywhere; }
+footer.warning { color: #9a3412; font-weight: 500; }
+
+@media (min-width: 720px) {
+  main { max-width: 960px; padding: 20px 32px 40px; }
+
+  /* 28 px per level, the id beside the title, the status word before the arrow */
+  .row { padding-left: 16px; }
+  li[data-depth="1"] .row { padding-left: 44px; }
+  li[data-depth="2"] .row { padding-left: 72px; }
+  li[data-depth="3"] .row { padding-left: 100px; }
+
+  .name { flex-direction: row; align-items: baseline; gap: 10px; }
+  .code { flex: none; }
+
+  .word { display: block; flex: none; font-size: 13px; font-weight: 500; white-space: nowrap; color: #5f5f5a; }
+  li[data-status="In progress"] .word { color: #1e3a8a; }
+  li[data-status="Done"] .word { color: #17603a; }
+  /* where the arrow would be: 14 px and its gap */
+  div.row .word { margin-right: 24px; }
+}

@@ -30,6 +30,7 @@ const COMMANDS = {
   archive: { usage: "flow archive <slug>", run: archiveCommand },
   archiver: { usage: "flow archiver [<name>]", run: archiverCommand },
   load: { usage: "flow load [<period>] | flow load sample | flow load plist | flow load install", run: loadCommand },
+  dashboard: { usage: "flow dashboard [--port <n>] [--restart-on-update] | flow dashboard snapshot", run: dashboardCommand },
 };
 
 function commandList() {
@@ -197,6 +198,48 @@ function loadSampleCommand() {
   }
 }
 
+const DASHBOARD_OPTIONS = { port: { type: "string" }, "restart-on-update": { type: "boolean" } };
+
+// WHY import() here: every other command starts without loading an HTTP server.
+async function dashboardCommand(argv) {
+  const usage = COMMANDS.dashboard.usage;
+  const { values, positionals } = parse(argv, DASHBOARD_OPTIONS, usage);
+  const [word, ...rest] = positionals;
+  if (word !== undefined && word !== "snapshot") fail(`unexpected argument ${JSON.stringify(word)}`, `usage: ${usage}`);
+  if (rest.length) fail(`unexpected argument ${JSON.stringify(rest[0])}`, `usage: ${usage}`);
+  if (word === "snapshot") {
+    for (const option of Object.keys(values)) fail(`--${option} is not an option of flow dashboard snapshot`, `usage: ${usage}`);
+    const { snapshot } = await import("../lib/dashboard/snapshot.mjs");
+    console.log(JSON.stringify(snapshot()));
+    return;
+  }
+
+  const { DEFAULT_PORT, startDashboard } = await import("../lib/dashboard/server.mjs");
+  let port = DEFAULT_PORT;
+  if (values.port !== undefined) {
+    if (!/^\d{1,5}$/.test(values.port) || Number(values.port) > 65535) fail(`--port ${JSON.stringify(values.port)} is not a port number`, "use a number up to 65535, e.g. --port 4681");
+    port = Number(values.port);
+  }
+  // WHY process.exit: a snapshot child may still be waiting for the state lock, for up to
+  // 45 s. It is left to end by itself: killed while it reads, it would leave its lock behind.
+  const server = await startDashboard({
+    port,
+    restartOnUpdate: values["restart-on-update"],
+    onUpdate: () => {
+      console.log("flow dashboard: its files changed, stopping so that the new ones can start");
+      process.exit(0);
+    },
+  });
+  const stop = () => {
+    server.stop();
+    process.exit(0);
+  };
+  // The server runs until it is told to stop, so here the signals flow otherwise ignores count.
+  // SIGHUP too: a closed terminal must not leave a server behind.
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, stop);
+  console.log(`flow dashboard: http://localhost:${server.port}`);
+}
+
 function planCommand(argv) {
   const usage = COMMANDS.plan.usage;
   const { values, positionals } = parse(argv, { file: { type: "string" } }, usage);
@@ -262,7 +305,7 @@ function main(argv) {
   if (name === undefined) fail("no command given", "run one of the commands above", { detail: commandList() });
   const command = Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : null; // not "constructor" etc.
   if (!command) fail(`unknown command ${JSON.stringify(name)}`, "run one of the commands above", { detail: commandList() });
-  command.run(rest);
+  return command.run(rest); // a promise for flow dashboard, nothing for the others
 }
 
 // WHY: Ctrl-C, or a tool timeout in the calling session, must not kill flow halfway
@@ -274,7 +317,7 @@ function main(argv) {
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => {});
 
 try {
-  main(process.argv.slice(2));
+  await main(process.argv.slice(2));
 } catch (error) {
   const operation = ["flow", Object.hasOwn(COMMANDS, process.argv[2] ?? "") ? process.argv[2] : null].filter(Boolean).join(" ");
   process.stderr.write(`${formatError(operation, error)}\n`);

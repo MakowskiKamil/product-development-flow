@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sessions</title>
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<!-- The marks and the fold arrow, drawn once and used by name (<use href="#…">). -->
+<svg class="defs" aria-hidden="true">
+  <symbol id="mark-planned" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" fill="#ffffff" stroke="#8a8a84" stroke-width="1.6"/></symbol>
+  <symbol id="mark-in-progress" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.6"/><circle cx="8" cy="8" r="3" fill="#1d4ed8"/></symbol>
+  <symbol id="mark-done" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" fill="#17603a" stroke="#17603a" stroke-width="1.6"/><path d="M5 8.2l2 2 4-4.2" fill="none" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="arrow" viewBox="0 0 12 12"><path d="M4 2l4 4-4 4" fill="none" stroke="#5f5f5a" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</svg>
+
+<main>
+  <header>
+    <h1>Sessions</h1>
+    <label><input type="checkbox" id="hide-done"><span>Hide done</span></label>
+  </header>
+
+  <div class="legend">
+    <span><svg aria-hidden="true"><use href="#mark-planned"/></svg>Planned</span>
+    <span><svg aria-hidden="true"><use href="#mark-in-progress"/></svg>In progress</span>
+    <span><svg aria-hidden="true"><use href="#mark-done"/></svg>Done</span>
+  </div>
+
+  <p id="note">Loading</p>
+  <ul id="rows" hidden></ul>
+  <footer id="footer"></footer>
+</main>
+
+<!-- One row. app.js copies it and fills in text; a row without children gets a div in place of the button. -->
+<template id="row">
+  <li>
+    <button type="button" class="row">
+      <svg class="mark" role="img"><use/></svg>
+      <span class="name"><span class="title"></span><span class="code"></span></span>
+      <span class="word" aria-hidden="true"></span>
+      <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg>
+    </button>
+  </li>
+</template>
+<template id="leaf">
+  <li>
+    <div class="row">
+      <svg class="mark" role="img"><use/></svg>
+      <span class="name"><span class="title"></span><span class="code"></span></span>
+      <span class="word" aria-hidden="true"></span>
+    </div>
+  </li>
+</template>
+</body>
+</html>
