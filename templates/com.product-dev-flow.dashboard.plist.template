@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Rendered by `flow dashboard plist`; never edit the rendered copy by hand. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.product-dev-flow.dashboard</string>
+  <!-- WHY no login shell: the server needs nothing from a shell's environment; it runs
+       node by its absolute path and calls no other tool. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{node}}</string>
+    <string>{{repo}}/bin/flow.mjs</string>
+    <string>dashboard</string>
+    {{options}}
+  </array>
+  {{environment}}
+  <key>RunAtLoad</key><true/>
+  <!-- WHY always, also after exit 0: that is how the server ends when its files changed,
+       so that launchd starts the new ones. -->
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <!-- WHY no ProcessType Background: macOS would slow the server's snapshots down, and a
+       snapshot holds the state lock that every other flow command waits for. -->
+  <key>StandardOutPath</key><string>{{home}}/Library/Logs/flow-dashboard.log</string>
+  <key>StandardErrorPath</key><string>{{home}}/Library/Logs/flow-dashboard.log</string>
+</dict>
+</plist>
