@@ -241,8 +241,8 @@ test("an answer from Google that is not the expected JSON ends on /login", async
     [() => breaksOff(new DOMException("late", "TimeoutError")), "no answer in time"],
     [() => breaksOff(Object.assign(new TypeError("made-up-access-token"), { cause: { code: "UND_ERR_SOCKET" } })), "UND_ERR_SOCKET"],
   ];
-  const token = [...answers, [() => json(200, {}), "Google answered 200 without access_token"], [() => json(200, { access_token: 5 }), "Google answered 200 without access_token"]];
-  const person = [...answers, [() => json(200, { email_verified: true }), "Google answered 200 without email"]];
+  const token = [...answers, [() => json(200, {}), "Google answered 200 without access_token"], [() => json(200, { access_token: 5 }), "Google answered 200 without access_token"], [() => json(200, { access_token: "" }), "Google answered 200 without access_token"]];
+  const person = [...answers, [() => json(200, { email_verified: true }), "Google answered 200 without email"], [() => json(200, { email: "", email_verified: true }), "Google answered 200 without email"]];
   // The first request fails: the second one, which would carry the token, is not sent.
   for (const [answer, line] of token) assert.equal(await assertRefused(t, line, "google", { answers: { token: answer } }, new RegExp(`^sign-in failed: the code exchange: ${line}$`)), 1);
   for (const [answer, line] of person) assert.equal(await assertRefused(t, line, "google", { answers: { person: answer } }, new RegExp(`^sign-in failed: the address request: ${line}$`)), 2);
