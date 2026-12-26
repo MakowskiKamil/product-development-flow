@@ -102,6 +102,9 @@ function drawFooter() {
 
 async function ask(route) {
   const response = await fetch(route, { signal: AbortSignal.timeout(ANSWER_MS) });
+  // Signed out meanwhile: the server sends a reload to the sign-in page, which does not
+  // load this file, so this happens once.
+  if (response.status === 401) location.reload();
   if (!response.ok) throw new Error(`${route}: ${response.status}`);
   return response.json();
 }

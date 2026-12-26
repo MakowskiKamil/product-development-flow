@@ -110,7 +110,7 @@ test("footer() says how old the data is", () => {
 
 // protects: AC8: Loading before there is a tree, Nothing here yet for an empty one, Waiting for the Mac on a host without a report, no words when there are rows
 // fails_when: an empty tree looks like a page that never loaded, or a host's page says Loading for good
-// no_claim: that the hosted server exists (a later change); it will say hosted: true in its status
+// no_claim: that the hosted server says hosted: true in its status (dashboard-push.test.mjs)
 test("note() names what stands in place of the tree", () => {
   assert.equal(note(null, null), "Loading");
   assert.equal(note({ hash: null }, null), "Loading");
@@ -127,12 +127,20 @@ test("note() names what stands in place of the tree", () => {
 test("the page's files write text only and load nothing from elsewhere", () => {
   const dir = path.join(ROOT, "dashboard");
   const files = fs.readdirSync(dir, { recursive: true });
-  assert.deepEqual([...files].sort(), ["app.css", "app.js", "index.html", "view.mjs"]);
+  assert.deepEqual([...files].sort(), ["app.css", "app.js", "index.html", "login.html", "view.mjs"]);
   for (const name of files) {
     const text = fs.readFileSync(path.join(dir, name), "utf8");
     assert.doesNotMatch(text, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\b|new Function/, name);
     assert.doesNotMatch(text, /https?:|["'(=]\s*\/\/|@import/, name);
   }
-  const html = fs.readFileSync(path.join(dir, "index.html"), "utf8");
-  assert.doesNotMatch(html, /\sstyle=|<style|\son\w+=|<script(?![^>]*\ssrc=)/);
+  for (const name of ["index.html", "login.html"]) assert.doesNotMatch(fs.readFileSync(path.join(dir, name), "utf8"), /\sstyle=|<style|\son\w+=|<script(?![^>]*\ssrc=)/, name);
+});
+
+// protects: a page whose session ended goes to the sign-in: app.js reloads on a 401 and on nothing else, and the sign-in page loads no script, so that cannot repeat
+// fails_when: the old tree stays on screen, or the sign-in page asks for data and reloads itself for good
+// no_claim: that a browser does it (QA)
+test("the page reloads on a 401, and the sign-in page has no script", () => {
+  const read = (name) => fs.readFileSync(path.join(ROOT, "dashboard", name), "utf8");
+  assert.deepEqual(read("app.js").match(/.*location\..*/g), ["  if (response.status === 401) location.reload();"]);
+  assert.doesNotMatch(read("login.html"), /<script/);
 });

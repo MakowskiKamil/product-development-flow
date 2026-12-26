@@ -80,6 +80,7 @@ export function setup(t, { home = false } = {}) {
     FLOW_PLAYBOOKS: playbooks,
     FLOW_ROLES: roles,
     FLOW_NOW: FIXED_NOW,
+    FLOW_DASHBOARD_CONFIG: path.join(root, "dashboard.json"), // no such file: nothing is pushed
     FAKE_CLAUDE_LOG: fakeLog,
   });
   if (home) {
