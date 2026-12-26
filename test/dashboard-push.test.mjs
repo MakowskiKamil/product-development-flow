@@ -204,13 +204,37 @@ test("a failed push is logged once and tried again when due", async () => {
   // Every push until the first good answer had the tree, the last one only the hash.
   assert.deepEqual(world.calls.map(({ options }) => "tree" in JSON.parse(options.body)), steps.map((step, index) => index < steps.length - 1));
   const { url, options } = world.calls[0];
-  assert.deepEqual([url, options.method, options.redirect, options.headers.Authorization], ["https://dash.example/api/push", "POST", "error", `Bearer ${TOKEN}`]);
+  assert.deepEqual([url, options.method, options.redirect, options.headers.Authorization], ["https://dash.example/api/push", "POST", "manual", `Bearer ${TOKEN}`]);
   assert.ok(options.signal instanceof AbortSignal);
 
   store.fail("flow dashboard: broken");
   clock.now += 300_000;
   await push();
   assert.equal(world.calls.length, steps.length);
+});
+
+// protects: a host that redirects the push gets it once and the address it names gets nothing, so the token stays where it was meant to go; the log line says that the host redirects, and not where to
+// fails_when: the token travels on to another address, or the operator reads only "TypeError"
+// no_claim: —
+test("a redirected push is not followed and is named in the log", async (t) => {
+  const seen = [];
+  const host = http.createServer((request, response) => {
+    seen.push(request.url);
+    request.resume();
+    response.writeHead(Number(request.url.slice(1, 4)) || 200, { Location: "/made-up-other-address" });
+    response.end();
+  });
+  await new Promise((resolve) => host.listen(0, "127.0.0.1", resolve));
+  t.after(() => (host.close(), host.closeAllConnections()));
+  for (const status of [301, 302, 303, 307, 308]) {
+    const lines = [];
+    const store = createStore();
+    store.put(snapshot(A));
+    // The real fetch: what it does with a redirect is the point.
+    await createPusher({ store, settings: { pushUrl: `http://localhost:${host.address().port}/${status}`, pushToken: TOKEN }, log: (line) => lines.push(line) })();
+    assert.deepEqual(lines, [`push: failed, the host redirects to another address (${status})`]);
+  }
+  assert.deepEqual(seen, ["/301", "/302", "/303", "/307", "/308"]);
 });
 
 // protects: AC14: the settings file is read only when its owner alone can open it and the address is https (http for localhost); each refusal has two lines, says how to fix it and prints no token; without the file the server starts and nothing is pushed

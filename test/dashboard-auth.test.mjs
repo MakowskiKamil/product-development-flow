@@ -90,7 +90,7 @@ test("malformed variables are named and never printed", async () => {
     AUTH_ALLOWED_EMAILS: [",", "ada@example.com, made-up", "made up@example.com"],
     AUTH_SESSION_SECRET: ["made-up-and-31-bytes-long-xxxxx"],
     FLOW_DASHBOARD_PUSH_TOKEN: ["made-up-and-31-bytes-long-xxxxx", "made-up long enough but with spaces in it"],
-    AUTH_SESSION_NOT_BEFORE: ["made-up", "2026-01-31", "2026-01-31T09:00:00"],
+    AUTH_SESSION_NOT_BEFORE: ["made-up", "2026-01-31", "2026-01-31T09:00:00", "2999-01-31T09:00:00Z"],
   };
   for (const [name, values] of Object.entries(wrong)) {
     for (const value of values) {
@@ -104,6 +104,16 @@ test("malformed variables are named and never printed", async () => {
   }
   for (const mode of ["off", "none"]) assert.match(await refusal(startHosted, { ...HOSTED_ENV, AUTH_MODE: mode }), /\n {2}AUTH_MODE is not google: a hosted dashboard always has the sign-in\n/);
   assert.match(await refusal(startDashboard, { AUTH_MODE: "Google" }), /^flow dashboard: AUTH_MODE is neither google nor off\nfix: /);
+});
+
+// protects: AC10: an AUTH_SESSION_NOT_BEFORE more than 60 seconds ahead is refused at the start as "in the future", without the value; the present and a clock that is a minute behind are accepted
+// fails_when: a server starts on which every sign-in succeeds and its session is refused on the next request
+// no_claim: that a session signed within those 60 seconds holds
+test("AUTH_SESSION_NOT_BEFORE in the future is refused", () => {
+  const now = Date.parse("2026-10-26T09:00:00Z");
+  const problems = (value) => readSignIn({ ...HOSTED_ENV, AUTH_SESSION_NOT_BEFORE: value }, now).problems;
+  for (const value of ["2026-10-26T09:01:01Z", "2026-10-26T10:00:00+00:00", "2027-01-31T09:00:00Z"]) assert.deepEqual(problems(value), ["AUTH_SESSION_NOT_BEFORE is in the future"], value);
+  for (const value of ["2026-01-31T09:00:00Z", "2026-10-26T09:00:00Z", "2026-10-26T09:01:00Z", "2026-10-26T11:00:00+02:00"]) assert.deepEqual(problems(value), [], value);
 });
 
 // protects: AC11: a cookie counts only as this server signed it, for the purpose it was signed for, for 90 days, not before AUTH_SESSION_NOT_BEFORE, and while its address is on the list
@@ -131,7 +141,7 @@ test("a session is signed, ends after 90 days and needs an address on the list",
 
   assert.ok(read(good, config, now - DAY + 90 * DAY - 1));
   assert.equal(read(good, config, now - DAY + 90 * DAY), null);
-  const { config: later } = readSignIn({ ...HOSTED_ENV, AUTH_SESSION_NOT_BEFORE: "2026-10-26T09:00:00Z" });
+  const { config: later } = readSignIn({ ...HOSTED_ENV, AUTH_SESSION_NOT_BEFORE: "2026-10-26T09:00:00Z" }, now);
   assert.equal(read(good, later), null);
   assert.ok(read(sign("session", "ada@example.com", now, SECRET), later));
   const { config: without } = readSignIn({ ...HOSTED_ENV, AUTH_ALLOWED_EMAILS: "grace@example.com" });

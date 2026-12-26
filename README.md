@@ -383,7 +383,7 @@ The LaunchAgent (below) passes on none of the sign-in's variables, so what it st
 | `AUTH_ALLOWED_EMAILS` | the addresses that may sign in, separated by commas |
 | `AUTH_SESSION_SECRET` | 32 bytes or more, e.g. from `openssl rand -base64 32`; it signs the session cookies |
 | `FLOW_DASHBOARD_PUSH_TOKEN` | from `push-config`; 32 characters or more. Hosted only |
-| `AUTH_SESSION_NOT_BEFORE` | optional: a time such as `2026-01-31T09:00:00Z`; sessions signed before it end |
+| `AUTH_SESSION_NOT_BEFORE` | optional: a time such as `2026-01-31T09:00:00Z`; sessions signed before it end. A time in the future is refused at the start: until then nobody could stay signed in |
 | `AUTH_MODE` | `google` turns the sign-in on for a local server. A hosted one always has it, and refuses to start with `off` |
 | `PORT` | hosted only: the port to listen on; it wins over `--port` |
 
@@ -401,6 +401,7 @@ A changed tree goes out right after the build that found it; in between, every 3
 | -- | -- |
 | `push: failed, the host does not know this token` | The host's `FLOW_DASHBOARD_PUSH_TOKEN` is not the `pushToken` in the file. For a new one, move the file away and run `push-config` again. |
 | `push: failed, the host reads format …` | The host and the Mac run different versions of `flow`: update the older one. |
+| `push: failed, the host redirects to another address (…)` | `pushUrl` is not the host's final address, e.g. the domain without its `www`. Put the final one, with `/api/push`, into the file and restart `flow dashboard`. The push never follows a redirect, so the token goes nowhere else. |
 | `push: failed, ENOTFOUND`, `ECONNREFUSED`, `no answer in time` | The host is down, or `pushUrl` is wrong. |
 
 ### Keep it running
