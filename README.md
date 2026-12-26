@@ -192,6 +192,7 @@ Then edit `~/.product-dev-flow/playbooks/<name>/config.json`: set `repo`, `linea
 | `flow load sample \| plist \| install` | `sample` appends one line to this month's CSV file of the load log, `plist` prints the LaunchAgent that does so every minute, `install` prints the lines that install it. Nothing is installed for you. |
 | `flow dashboard [--port <n>] [--restart-on-update]` | Serves a page with the whole hierarchy and its statuses on this Mac, by default at `http://localhost:4680` ([Dashboard](#dashboard)). Runs until Ctrl-C. |
 | `flow dashboard snapshot` | Prints what the page shows as one JSON object and exits. Reads only, under the state lock, like `flow tree`. |
+| `flow dashboard plist \| install [--port <n>]` | `plist` prints the LaunchAgent that keeps the dashboard running, `install` prints the lines that install it. Nothing is installed for you. |
 
 `flow --help` lists the commands. Exit codes: 0 done, 1 refused or invalid, 2 claude failed. Every refusal prints what was wrong on its first stderr line and `fix: …` on its last.
 
@@ -351,6 +352,8 @@ Then open `http://localhost:4680`: every initiative, its projects, their issues,
 - **Port**: `--port <n>`, when 4680 is taken.
 - **Stop**: Ctrl-C, or close the terminal. With `--restart-on-update` the server also stops, with exit 0, when one of its own files changes, for a supervisor that starts it again; run by hand, leave it out.
 
+**Keep it running** (macOS, optional): from your clone, run `flow dashboard install` (add `--port <n>` for another port) and paste the lines it prints one at a time (if `~/Library/LaunchAgents` does not exist yet, `mkdir -p ~/Library/LaunchAgents` first). They write the plist of the LaunchAgent `com.product-dev-flow.dashboard`, enable and start it, check it, and turn it off again. The server then starts at login, comes back when it ends, and starts its new code after a pull. Already installed? Run the turn-off lines first. From a session worktree `install` and `plist` refuse, because that worktree is removed later. `FLOW_STATE` and `FLOW_DASHBOARD_CONFIG` go into the plist when they are set in that shell, as absolute paths. The log is `~/Library/Logs/flow-dashboard.log`; when the port is taken, launchd tries again every 10 seconds and each try adds two lines to it.
+
 ## Layout
 
 ```
@@ -358,9 +361,11 @@ bin/flow.mjs            CLI entry: argument parsing, exit codes
 lib/                    state store and lock, ids and names, records, cards, playbooks, spawn,
                         the load log, LaunchAgent helpers, the private-terms guard, Claude Code internals
                         (lib/claudeJobs.mjs is the only reader of ~/.claude)
-lib/dashboard/          flow dashboard: the snapshot (snapshot.mjs) and the server (server.mjs)
+lib/dashboard/          flow dashboard: the snapshot (snapshot.mjs), the server (server.mjs) and
+                        its LaunchAgent (agent.mjs)
 dashboard/              the dashboard's page; view.mjs works out its rows, for the browser and the tests
-templates/              system prompts (issue, coordinator), the card and the load log's LaunchAgent plist
+templates/              system prompts (issue, coordinator), the card, and the LaunchAgent plists of the load
+                        log and the dashboard
 roles/<role>.md         role briefs (initiative, project, hygiene, build, review, qa), repo-agnostic
 playbooks/example/      the template playbook flow init --repo copies; your own playbooks live in
                         ~/.product-dev-flow/playbooks/<name>/
@@ -393,6 +398,7 @@ Cards (`sessions/<slug>/card.md`) have six sections: 1 who you are, 2 role brief
 | -- | -- | -- |
 | `FLOW_STATE` | The state dir. | `~/.product-dev-flow/state` |
 | `FLOW_LOAD` | The load log's dir. | `load/` next to the state dir: `~/.product-dev-flow/load` |
+| `FLOW_DASHBOARD_CONFIG` | The dashboard's settings file. `flow dashboard plist` passes it on to the LaunchAgent. | `~/.product-dev-flow/dashboard.json` |
 | `FLOW_CLAUDE` | The claude binary (the keeper's plist sets it to an absolute path). | `claude` on `PATH` |
 | `FLOW_CLAUDE_HOME` | Claude Code's home, where jobs, pins and the roster live. | `CLAUDE_CONFIG_DIR`, else `~/.claude` |
 | `FLOW_PLAYBOOKS` | The playbooks dir. Replaces both places playbooks are searched (`~/.product-dev-flow/playbooks/` first, then the clone's `playbooks/`). | unset: both places |

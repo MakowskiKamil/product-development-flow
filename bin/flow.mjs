@@ -30,7 +30,7 @@ const COMMANDS = {
   archive: { usage: "flow archive <slug>", run: archiveCommand },
   archiver: { usage: "flow archiver [<name>]", run: archiverCommand },
   load: { usage: "flow load [<period>] | flow load sample | flow load plist | flow load install", run: loadCommand },
-  dashboard: { usage: "flow dashboard [--port <n>] [--restart-on-update] | flow dashboard snapshot", run: dashboardCommand },
+  dashboard: { usage: "flow dashboard [--port <n>] [--restart-on-update] | flow dashboard snapshot | flow dashboard plist [--port <n>] | flow dashboard install [--port <n>]", run: dashboardCommand },
 };
 
 function commandList() {
@@ -200,12 +200,20 @@ function loadSampleCommand() {
 
 const DASHBOARD_OPTIONS = { port: { type: "string" }, "restart-on-update": { type: "boolean" } };
 
+// Print the LaunchAgent and the lines that install it (lib/dashboard/agent.mjs).
+const DASHBOARD_AGENT_WORDS = ["plist", "install"];
+
+function parsePort(text) {
+  if (!/^\d{1,5}$/.test(text) || Number(text) > 65535) fail(`--port ${JSON.stringify(text)} is not a port number`, "use a number up to 65535, e.g. --port 4681");
+  return Number(text);
+}
+
 // WHY import() here: every other command starts without loading an HTTP server.
 async function dashboardCommand(argv) {
   const usage = COMMANDS.dashboard.usage;
   const { values, positionals } = parse(argv, DASHBOARD_OPTIONS, usage);
   const [word, ...rest] = positionals;
-  if (word !== undefined && word !== "snapshot") fail(`unexpected argument ${JSON.stringify(word)}`, `usage: ${usage}`);
+  if (word !== undefined && word !== "snapshot" && !DASHBOARD_AGENT_WORDS.includes(word)) fail(`unexpected argument ${JSON.stringify(word)}`, `usage: ${usage}`);
   if (rest.length) fail(`unexpected argument ${JSON.stringify(rest[0])}`, `usage: ${usage}`);
   if (word === "snapshot") {
     for (const option of Object.keys(values)) fail(`--${option} is not an option of flow dashboard snapshot`, `usage: ${usage}`);
@@ -213,17 +221,20 @@ async function dashboardCommand(argv) {
     console.log(JSON.stringify(snapshot()));
     return;
   }
-
-  const { DEFAULT_PORT, startDashboard } = await import("../lib/dashboard/server.mjs");
-  let port = DEFAULT_PORT;
-  if (values.port !== undefined) {
-    if (!/^\d{1,5}$/.test(values.port) || Number(values.port) > 65535) fail(`--port ${JSON.stringify(values.port)} is not a port number`, "use a number up to 65535, e.g. --port 4681");
-    port = Number(values.port);
+  const port = values.port === undefined ? undefined : parsePort(values.port);
+  if (DASHBOARD_AGENT_WORDS.includes(word)) {
+    if (values["restart-on-update"]) fail(`--restart-on-update is not an option of flow dashboard ${word}: the LaunchAgent always has it`, `usage: ${usage}`);
+    const agent = await import("../lib/dashboard/agent.mjs");
+    if (word === "plist") process.stdout.write(agent.plist({ port }));
+    else console.log(agent.install({ port }));
+    return;
   }
+
+  const { startDashboard } = await import("../lib/dashboard/server.mjs");
   // WHY process.exit: a snapshot child may still be waiting for the state lock, for up to
   // 45 s. It is left to end by itself: killed while it reads, it would leave its lock behind.
   const server = await startDashboard({
-    port,
+    port, // undefined: the default port
     restartOnUpdate: values["restart-on-update"],
     onUpdate: () => {
       console.log("flow dashboard: its files changed, stopping so that the new ones can start");
