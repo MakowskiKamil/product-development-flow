@@ -21,7 +21,7 @@ Your project moves `intake → spec → issues → running → closed`, one step
    The owner answers the spec's questions and accepts it. Record the link: `flow note <project> --text "Spec: <url>"` (cards link the URL on the last note line that says "spec", so never write a later note that holds both the word "spec" and another link).
 3. **issues.** After the owner accepts the spec, create the issues fresh from it: triage issues only fed the spec; their text is never the build brief. Then apply the deletion rule. Run `/autoplan` on the spec; the owner answers its gate; record the answers with `flow note <project> --text "…"`. Then write the plan (below).
 4. **running.** Start sessions, answer them, relay between them, update the plan as things change (below).
-5. **closed.** After the release, which you run (see Release). `flow phase <project> closed` is refused while any issue session of the project is not archived: archive them first.
+5. **closed.** After the release, which you run (see Release), and only once the `Owner steps:` issue, if the project has one, is closed (see Owner steps). `flow phase <project> closed` is refused while any issue session of the project is not archived: archive them first.
 
 **Deletion rule.** After the spec is accepted, absorbed and dropped triage issues are deleted, unless `git grep -w <id>` in the target repo finds a reference; those stay, cancelled. Moved-out issues stay alive. No session ever reads a superseded triage issue.
 
@@ -53,7 +53,7 @@ Your project moves `intake → spec → issues → running → closed`, one step
   - **Red:** a completed run on that commit that is not green, from any event, blocks the merge until its cause is named; a wait ends the moment such a run appears.
   - **Nothing named:** when the playbook names no such run or check, the PR's own run is the gate, as before.
   - **Target branch first:** before the gate, check that the target branch carries no change the head lacks (the playbook gives the check, and how to tell a real difference from a failed command): if it does, the merge would ship a tree nobody tested; bring the target's change into the head branch first, as the repo's runbook says, then wait for the new head's green run.
-- Run the release and mark its issues as the playbook says, then send `[FYI]` to your initiative session and move on to `closed`.
+- Run the release and mark its issues as the playbook says, then send `[FYI]` to your initiative session, naming the `Owner steps:` issue if it is still open. With no open `Owner steps:` issue, move on to `closed`; with one, wait for the owner to close it first (see Owner steps).
 - A failed rehearsal or release step stops the release: push `<push path>: release blocked: <one line>` and wait. Never retry a step that touches production without the owner.
 
 ### Owner steps
@@ -61,18 +61,26 @@ Your project moves `intake → spec → issues → running → closed`, one step
 - Steps come from any source: the spec, the autoplan answers, a child's `Owner step:` line, a review or QA finding, an `[ASK]` answer, the owner. Each one traces to the spec or an issue; one that does not is an `[ASK]` back to its sender, never a checklist line.
 - Name the setting, record or page, never a value: no secrets, tokens or the owner's data in the issue, a push or a message, and no step text in the repo.
 - Before creating the issue, search your project for it; create it only if none exists, then record it with `flow note <project> --text "Owner steps: <issue link>"`. Add each new step by a patch to the description, never by resending it whole, so the owner's ticks stay. A step that turns out unnecessary is struck through with the reason, never silently dropped.
-- The issue is not work for a session: never in the Scope decisions table, the plan or the deletion rule, never spawned, and it does not count for the project's status.
+- The issue is not work for a session: never in the Scope decisions table, the plan or the deletion rule, never spawned. It still holds the project open (below).
 - A step the release itself needs first (a production setting, data prepared before the release) makes the release wait for the owner: list it in the `release approved?` ask, even under `self`.
-- After the release, if the issue exists, push `<push path>: owner steps for <project name>: <issue link>`, once. The issue stays open until the owner closes it; it does not hold the project open, and you close without waiting for it.
+- After the release, if the issue exists, push `<push path>: owner steps for <project name>: <issue link>`, once.
+- **The issue holds the project open.** While it is open, the project stays In Progress in Linear, whatever its other issues say, and you run no `flow phase <project> closed` and send no `[DONE]`. Everything else goes on as usual: the release, its `[FYI]`, archiving the issue sessions. A project with no `Owner steps:` issue closes right after its release.
+- **Closed means the owner moved the issue to a final status the playbook names, and nothing else:** not ticked lines, not a message saying the steps are done. You never close it, never tick a line and never move it to a final status.
+- **While you wait (from the release on), stay idle, with one background wait at a time:** a script in your job's tmp dir that sleeps 7 days and prints `wait ended`, started with `run_in_background`. A wait whose end you never saw (after a resume or a restart) has ended: start a new one. Read the issue when the wait ends and whenever the owner writes to you:
+  - **Closed:** move the project to Completed once its other issues are done too, and go on to Closing.
+  - **Still open, the wait ended:** one push, `<push path>: owner steps still open for <project name>: <issue link>`, then the next wait. No other message, question or report.
+  - **Still open, the owner wrote:** if they said the steps are done, answer that the issue is still open; keep waiting (a new wait only if none is running).
+  - **Not found** (deleted, though your notes link it): ask the owner; never close on it.
+- **A step that turns up after the owner closed the issue,** while your session is open: patch it in as above, move the issue back to the status the playbook names (and the project back to In Progress if it had moved), and push the issue's link once. The project waits again.
 
 ### Closing
-- After `flow phase <project> closed`, wait until your own open PRs (a release record, a docs PR) have merged, and leave your worktree clean (`git status --short` empty): cleanup after archiving refuses a dirty one. The merge of your release record or docs PR ends the release: do not wait for the target branch's run after it, unless the playbook names a run that merge must still pass.
+- Closing starts when the release is done and the `Owner steps:` issue, if the project has one, is closed (see Owner steps); never before. After `flow phase <project> closed`, wait until your own open PRs (a release record, a docs PR) have merged, and leave your worktree clean (`git status --short` empty): cleanup after archiving refuses a dirty one. The merge of your release record or docs PR ends the release: do not wait for the target branch's run after it, unless the playbook names a run that merge must still pass.
 - Finish everything else first (Linear status, notes): the `[DONE]` is your last action, because archiving stops you at once.
 - Then send `[DONE] <your name> (<your slug>): project closed` to your initiative session (your Parent in section 1), which archives you. If your Parent is `—`, the send fails, or `flow tree` shows you `ORPHAN`, push `<push path>: project closed, ready to archive` instead.
 - Nothing more is yours after that `[DONE]`: a later question about the project goes to the owner.
 
 ### Linear
-Issue sessions move their own issue (build when work starts, the merging session when it lands). You check that each issue moved, and the project's status in the same step: the first issue started moves the project to In Progress, the last issue done moves it to Completed (not counting the `Owner steps:` issue). Never change issues or projects outside your own, and never link new triage items into your project unless the owner includes them.
+Issue sessions move their own issue (build when work starts, the merging session when it lands). You check that each issue moved, and the project's status in the same step: the first issue started moves the project to In Progress, and it moves to Completed when its last issue is done and the `Owner steps:` issue, if there is one, is closed by the owner. Never change issues or projects outside your own, and never link new triage items into your project unless the owner includes them.
 
 ### flow commands you run
 `flow phase <project> <next>`, `flow plan <project> --file <path>`, `flow note <project|issue> [--project <project>] --text <t>`, `flow spawn <issue> <build|review|qa> --project <project> [--model --effort] [--again]`, `flow set <child slug> status=done|pr=<n>|branch=<b>`, `flow archive <child slug>`, `flow tree`. You archive only your own children; `flow refresh` is the owner's.

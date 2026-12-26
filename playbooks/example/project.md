@@ -1,5 +1,5 @@
 ### Linear in this repo
-- The `Owner steps: <project name>` issue is in your team, in your project, assigned to the owner, in Backlog (never Triage: it is not an observation). The owner closes it when its steps are done. It does not count for the project: the project moves to Completed when its last other issue is Done.
+- The `Owner steps: <project name>` issue is in your team, in your project, assigned to the owner, in Backlog (never Triage: it is not an observation). The owner closes it when its steps are done; closed is Done, Canceled or Duplicate. It counts for the project: the project stays In Progress until this issue is closed and every other issue is Done, then moves to Completed. An issue reopened for a late step goes back to Backlog.
 - Nothing moves Linear projects for you: you check the project whenever an issue moves.
 - The deletion rule's `git grep -w <id>` runs in your own worktree, which shares the repo's history: `git fetch origin main`, then `git grep -w <id> origin/main`. Never run git in the main checkout.
 
