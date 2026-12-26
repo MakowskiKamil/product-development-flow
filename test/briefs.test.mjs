@@ -208,10 +208,23 @@ const MAPPING = [
   },
   {
     // PRO-18: steps only the owner can do live in one Linear issue per project, not in a chat report.
-    rule: "the project session keeps owner steps in one Linear issue and pushes its link after the release",
+    // PRO-81: that issue now holds the project open, in every section that speaks of the close.
+    // protects: the project brief keeps the project and its session open until the owner closed the owner-steps issue, with one 7-day wait, one exact reminder line, and what to do on a late step, a missing issue or no issue
+    // fails_when: a section says again that the session closes right after the release, the reminder line changes, or the old "does not hold / does not count" wording comes back
+    // no_claim: that a session keeps to it, or that the wait survives a restart (it does not; the spec accepts that)
+    rule: "the project session keeps owner steps in one Linear issue, pushes its link after the release, and stays open until the owner closed it",
     files: ["roles/project.md"],
-    must: [/### Owner steps/, /`Owner steps: <project name>`, assigned to the owner/, /Never only in a chat message/, /Steps come from any source/, /never a value/, /search your project for it/, /by a patch to the description/, /never in the Scope decisions table, the plan or the deletion rule/, /list it in the `release approved\?` ask, even under `self`/, /if the issue exists, push `<push path>: owner steps for <project name>: <issue link>`/, /does not hold the project open/],
-    mustNot: [/marks it Done/],
+    must: [/### Owner steps/, /`Owner steps: <project name>`, assigned to the owner/, /Never only in a chat message/, /Steps come from any source/, /never a value/, /search your project for it/, /by a patch to the description/, /never in the Scope decisions table, the plan or the deletion rule/, /list it in the `release approved\?` ask, even under `self`/, /if the issue exists, push `<push path>: owner steps for <project name>: <issue link>`/,
+      // Owner steps
+      /\*\*The issue holds the project open\.\*\*/, /you run no `flow phase <project> closed` and send no `\[DONE\]`/, /A project with no `Owner steps:` issue closes right after its release/,
+      /Closed means the owner moved the issue to a final status the playbook names, and nothing else/, /You never close it, never tick a line and never move it to a final status/,
+      /one background wait at a time:\*\* a script in your job's tmp dir that sleeps 7 days and prints `wait ended`, started with `run_in_background`/, /Read the issue when the wait ends and whenever the owner writes to you/,
+      /one push, `<push path>: owner steps still open for <project name>: <issue link>`, then the next wait/, /if they said the steps are done, answer that the issue is still open/, /\*\*Not found\*\* \(deleted, though your notes link it\): ask the owner; never close on it/,
+      /A step that turns up after the owner closed the issue.*move the issue back to the status the playbook names.*push the issue's link once\. The project waits again/,
+      // Phases step 5, Release, Closing, Linear
+      /5\. \*\*closed\.\*\* After the release.*only once the `Owner steps:` issue, if the project has one, is closed/, /With no open `Owner steps:` issue, move on to `closed`; with one, wait for the owner to close it first/,
+      /Closing starts when the release is done and the `Owner steps:` issue, if the project has one, is closed/, /it moves to Completed when its last issue is done and the `Owner steps:` issue, if there is one, is closed by the owner/],
+    mustNot: [/marks it Done/, /does not hold the project open/, /you close without waiting for it/, /does not count for the project's status/, /\(not counting the `Owner steps:` issue\)/, /to your initiative session and move on to `closed`/],
   },
   {
     rule: "build sessions name owner steps in their closing [DONE]",
@@ -219,14 +232,25 @@ const MAPPING = [
     must: [/one `Owner step: <what to do and where>` line per step/, /never their values/],
   },
   {
-    rule: "the initiative lists open owner-step issues when asked",
+    // PRO-81, spec rules 8 and 9.
+    // protects: a project waiting on its owner steps neither blocks the next project nor gets its session archived, and a project without a session is completed or reopened by the initiative
+    // fails_when: the initiative brief drops one of these, or lets something other than the owner's final status count as closed
+    // no_claim: that the initiative notices a closed issue without the owner writing (it holds no timer)
+    rule: "the initiative lists open owner-step issues when asked, and holds projects that have no session",
     files: ["roles/initiative.md"],
-    must: [/### Owner steps/, /list those not yet closed across your projects/, /Never close one yourself/, /whose session is archived/],
+    must: [/### Owner steps/, /list those not yet closed across your projects/, /Never close one yourself/, /whose session is archived/,
+      /until the owner has moved the issue to a final status of its team\. Nothing else counts as closed/, /That wait does not hold your order: the next project may start once the release `\[FYI\]` has arrived/, /Never archive a waiting project session unless the owner asks/,
+      /no session is yours to hold, without a timer or a reminder/, /closed, move the project to Completed; still open, say so and leave it/, /If the issue was closed, move it back to the open status it had before; if the project is Completed, move it back to In Progress\. Tell the owner once/],
   },
   {
-    rule: "example: the owner-steps issue never holds the project open",
+    // PRO-81.
+    // protects: the example playbook names what the project brief leaves to it: the final statuses that count as closed and the status a reopened issue goes back to
+    // fails_when: a status is dropped from the line, or the issue stops counting for the project again
+    // no_claim: that a private playbook copied from it names its own team's statuses
+    rule: "example: the owner-steps issue holds the project open until it is closed",
     files: ["playbooks/example/project.md"],
-    must: [/`Owner steps: <project name>` issue is in your team/, /\(never Triage/, /The owner closes it/, /when its last other issue is Done/],
+    must: [/`Owner steps: <project name>` issue is in your team/, /\(never Triage/, /The owner closes it/, /closed is Done, Canceled or Duplicate/, /It counts for the project: the project stays In Progress until this issue is closed and every other issue is Done/, /An issue reopened for a late step goes back to Backlog/],
+    mustNot: [/It does not count for the project/, /when its last other issue is Done/],
   },
   {
     rule: "hygiene keeps owner steps in one standing Linear issue",
