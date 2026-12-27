@@ -1,0 +1,33 @@
+# Changelog
+
+What changed in product-development-flow, written for people who run `flow` from a clone, newest release first.
+
+Releases are named by their date (UTC); a second release on the same day ends in `.2`. There are no version numbers and no compatibility promise: `main` is the only supported state, and the `version` in `package.json` says nothing. To hear about a release, open the repo on GitHub and choose Watch → Custom → Releases.
+
+## 2026-12-26
+
+Three changes landed on `main`, ending at 49c1e02. Pull with `git pull --ff-only`, then run `flow refresh all` so running sessions get the new briefs.
+
+Dashboard (PRs #10 to #13, 26 December). `flow dashboard` serves one page with the whole hierarchy, initiative to project to issue to step, each row with one status: Planned, In progress or Done. Phone first, and it scales up to a larger screen. It reads this Mac's state directory and nothing else; no action on a session is possible from it. Three ways to run it: locally, at `http://localhost:4680` by default; hosted on any Node host behind a Google sign-in with an allow list of accounts, where the Mac pushes its snapshot with `flow dashboard push-config <url>`; or kept running by a LaunchAgent that `flow dashboard install` prints and never installs for you. `flow dashboard snapshot` prints the same data as one JSON object. README section "Dashboard".
+
+Owner steps hold the project (PR #9, 26 December). A project's "Owner steps" issue now counts toward the project. The project stays In Progress in Linear, and its project session stays open and idle, until you move that issue to a final status. Ticked lines and messages do not count. The waiting session reminds you after seven days, and the wait does not hold the initiative's order. A project with open steps and no session is held by its initiative session until you say the steps are closed. Before this, the issue stayed open on its own while the project said Completed.
+
+Load sampler every minute (PR #8, 19 December). The load log samples every 60 seconds instead of every five minutes, so a test run of two or three minutes no longer falls between samples. If you installed the sampler before this, run the turn-off lines and then the install lines from `flow load install` once. `flow load today` and `flow load 7d` summarize as before; a month of samples is about 4 MB.
+
+## 2026-12-16
+
+Three changes landed on `main`. Pull with `git pull --ff-only`, then run `flow refresh all` so running sessions get the new briefs.
+
+Machine load log (PRs #6 and #7, 16 December). `flow load sample` writes one line about how busy the Mac is: load averages, swap, free memory, headless browsers, test runners, and how many flow sessions run by role. A LaunchAgent runs it every five minutes; `flow load install` prints the lines to install it and installs nothing itself. `flow load today`, `flow load 7d` or `flow load 2026-12-16` summarize a period: median, p90 and peak, and the busiest moments with what was running. Files go to `~/.product-dev-flow/load/<month>.csv`, outside the state git. Optional, macOS only. README section "Load log".
+
+Fewer repeated test runs (PR #5, 15 December). The build and review briefs now say that each test layer runs at most once per task, after the last change to it, and that browser specs run after the unit run, never beside it. A release PR merges on a green run of its exact head commit, so a develop-to-main PR does not wait for a second run of the same tree. Docs-only PRs can name a smaller check set. The example playbook shows the gate lines; your own playbook needs the matching lines.
+
+Archiver hand-off (PR #4, 12 December, for clones older than that). When a session is archived, its entry in the Claude app can stay as "disconnected", because Claude Code's own archive request at exit has no retry. `flow archive` now stores the app session id and prints a `tell` line; the parent session sends it to a long-lived app session you create once, which archives the entry. `flow archiver "<name>"` configures the name. README section "Archiver".
+
+Also since 9 December: the keeper gives `claude rm` 120 seconds and repairs a worktree whose removal was interrupted, instead of reporting it as uncommitted forever (PRs #2 and #3).
+
+## 2026-11-29
+
+One change landed on `main`. Pull with `git pull --ff-only`, then run `flow refresh all` so running sessions get the new briefs.
+
+Targeted tests, merge on green CI (PR #1, 29 November). Build sessions run only the tests that cover their change. The full suite runs in CI, and locally only to reproduce a CI failure or when the repo's own instructions ask for it. Where your playbook names CI checks, green CI on the exact head commit replaces the full local run before a merge; `CI: none` keeps the local run. Review sessions read the diff and CI instead of running the suite again, and QA sessions run no test suites. Sessions wait for CI with one bounded poll script instead of `gh pr checks --watch`. Local browser tests run with 2 workers. The example playbook has the new sections "The CI wait and the CI reads" and "Local tests"; your own playbook needs the matching lines.

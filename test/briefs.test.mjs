@@ -420,7 +420,75 @@ const MAPPING = [
     // no_claim: how to write the workflow that skips the jobs
     rule: "example README: the checklist lines for the documentation-only check set and the release run, each optional",
     files: ["playbooks/example/README.md"],
-    must: [/^   - \*\*Docs-only PRs \(optional\)\.\*\* .*[Ll]eave out if your repo has no such run/m, /^5\. \*\*The release run \(optional\)\.\*\* .*release-run read.*target-branch check.*[Ll]eave out if your repo has no such run/m, /^6\. \*\*Private names\.\*\*/m],
+    must: [/^   - \*\*Docs-only PRs \(optional\)\.\*\* .*[Ll]eave out if your repo has no such run/m, /^5\. \*\*The release run \(optional\)\.\*\* .*release-run read.*target-branch check.*[Ll]eave out if your repo has no such run/m, /^7\. \*\*Private names\.\*\*/m],
+  },
+  {
+    // PRO-92, spec rules 3 to 8.
+    // protects: the project brief writes a changelog section per release, only where the playbook names a changelog: what it holds, no private detail, the PR named in the ask under owner, the published text cut from the file, what stops the release
+    // fails_when: one of these is dropped, or a repo without a changelog gets the step
+    // no_claim: that a session writes a good section, or that a private detail nobody listed is caught
+    rule: "the project session writes the release notes when the playbook names a changelog",
+    files: ["roles/project.md"],
+    must: [
+      /^- \*\*Release notes\.\*\* When the playbook names a changelog, every release gets a section in it, written by you once every issue is merged and its planned QA is clean/m, /in the release PR, or in a PR of your own that changes only the changelog/, /No changelog named, or only a `<…>` placeholder: no step\./,
+      /how many changes landed and what to do after updating \(or that there is nothing to do\)/, /one paragraph per change with its name, its PR numbers and date, what it does for the reader and where the docs say more/, /Every PR merged since the previous section is named with its number, also one that belongs to no project: those go into a last paragraph starting "Also"/, /still gets a section, one line/,
+      /no Linear ids or names, no machines, repos or people/, /passes the playbook's CI gate like any PR and merges under the release setting/, /the `release approved\?` push also names the PR that holds the section/,
+      /taken from the file at the merge commit by the playbook's command, never typed; then read the published release back/, /A name that is already taken, or a publish that fails, is `release blocked`/, /never move or delete anything published/, /a correction goes into the next one/,
+    ],
+  },
+  {
+    // PRO-92 AC3: how a release is published is the playbook's.
+    // protects: no role brief names GitHub's releases or the command that makes one
+    // fails_when: a brief ties the release notes to one hosting service
+    // no_claim: other GitHub words the briefs already use (PR, gh pr)
+    rule: "release notes (role): no brief names a GitHub release or its command",
+    files: ROLES.map((role) => `roles/${role}.md`),
+    must: [],
+    mustNot: [/GitHub release/i, /gh release/i],
+  },
+  {
+    // PRO-92 AC4.
+    // protects: the example's optional release-notes item: placeholders for the file, the heading, the tag and the PR, the free-tag check, the cut command, a publish that runs only on a section with text, and no section until it is filled in
+    // fails_when: a command or placeholder is dropped, a real date or tag stands in the template, or an unfilled copy reads as naming a changelog
+    // no_claim: that the commands work in a given repo (this repo's first release is the live check)
+    rule: "example project: the optional release-notes item, placeholders only",
+    files: ["playbooks/example/project.md"],
+    must: [
+      /^- \*\*Release notes\*\* \(optional, only for a repo that keeps a changelog;.*until then this playbook names no changelog and sessions write no section\):$/m,
+      /in `<changelog file>`, newest first, under the line `## <heading>`/, /<heading form, /, /<tag form, /, /<the release PR, or a PR of its own and its branch name>/,
+      /`git ls-remote --exit-code --tags origin refs\/tags\/<tag>`.*exit 2 means free\. Exit 0 means taken: `release blocked`, and never move or delete a tag/,
+      /git show <sha>:<changelog file> \| awk -v h="## <heading>" '\$0==h\{on=1;next\} on&&\/\^## \/\{exit\} on' > "\$CLAUDE_JOB_DIR\/tmp\/release-body\.md"/,
+      // One chain: without the && an empty section would still be published.
+      /grep -q '\[\^\[:space:\]\]' "\$CLAUDE_JOB_DIR\/tmp\/release-body\.md" &&\n\s+gh release create <tag> --target <sha> --title "<heading>" --notes-file "\$CLAUDE_JOB_DIR\/tmp\/release-body\.md" &&\n\s+gh release view <tag> --json tagName,isDraft,url/,
+    ],
+    mustNot: [/\d{4}-\d{2}-\d{2}/, /\brel-/, /CHANGELOG\.md/],
+  },
+  {
+    // PRO-92 AC4.
+    // protects: the maintainer's checklist says what to fill in for release notes, that it is optional, and to delete the item without a changelog
+    // fails_when: the line is dropped or reads as required
+    // no_claim: how to write a good changelog
+    rule: "example README: the checklist line for release notes, optional",
+    files: ["playbooks/example/README.md"],
+    must: [/^6\. \*\*Release notes \(optional\)\.\*\* .*the changelog file, the form of the heading and of the tag, and where the section is written.*Until you fill it in, no section is written\. Delete that item if your repo keeps no changelog\.$/m],
+  },
+  {
+    // PRO-92 AC5.
+    // protects: the README tells a clone's owner how to update (pull, read the new sections, refresh, watch releases) and lists the changelog in its layout
+    // fails_when: the section or one of its steps is dropped
+    // no_claim: that the pull goes through on a clone with local changes
+    rule: "README: the Updating section and the changelog in the layout",
+    files: ["README.md"],
+    must: [/^## Updating$[\s\S]*^git pull --ff-only\nflow refresh all$[\s\S]*\[CHANGELOG\.md\]\(CHANGELOG\.md\)[\s\S]*Watch → Custom → Releases[\s\S]*^## First session$/m, /^CHANGELOG\.md {12}\S/m],
+  },
+  {
+    // PRO-92 AC5.
+    // protects: contributors are told not to touch the changelog
+    // fails_when: the sentence is dropped
+    // no_claim: that CI refuses a PR that touches it (it does not)
+    rule: "CONTRIBUTING: a PR leaves the changelog alone",
+    files: ["CONTRIBUTING.md"],
+    must: [/Leave `CHANGELOG\.md` alone: the maintainer's sessions write its section at release time/],
   },
   {
     rule: "sentinel endings replaced by [DONE|FYI] messages to the parent",

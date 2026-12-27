@@ -28,4 +28,17 @@ Defaults come from `config.json`. Raise a session's model or effort in the plan 
 
      The newest completed run decides: `success` with the second command printing `true` is green (every job that ran must be success; a job the workflow skipped does not count); `cancelled` counts as no run yet; anything else is red, `[BLOCKED]` with the sha and the read's output, and so is a check on the PR that already failed on that commit (the common playbook's CI-gate read shows it). No run yet: one background wait, a copy of the common playbook's wait script with two changes: the first command in place of `gh pr checks`, and the loop going on until the newest completed run it lists is not `cancelled` (the script's own condition reads the exit code of `gh pr checks` and would end after one poll). The bound stays at 60 polls.
   3. **The merge:** where a guard or a branch rule refuses a merge while a check is pending, one short wait first with the common playbook's script and a small bound, `bash $CLAUDE_JOB_DIR/tmp/ci-wait.sh <n> 5`, never `--watch` (it has no bound). Then the merge command once; a refusal is `[BLOCKED]` with its error text, never a retry loop.
+- **Release notes** (optional, only for a repo that keeps a changelog; the maintainer fills in the `<…>` names in the first two lines below, and until then this playbook names no changelog and sessions write no section):
+  1. **The section:** in `<changelog file>`, newest first, under the line `## <heading>`, where `<heading>` is `<heading form, e.g. the UTC date of the release, with a number added for a second release on one day>`, with nothing else on that line. It is written in `<the release PR, or a PR of its own and its branch name>`.
+  2. **The tag:** `<tag>` is `<tag form, e.g. a prefix plus the heading>`, on `<sha>`, the merge commit that brought the section into the branch your users pull (for a release PR, its target branch).
+  3. **Is the tag free?** `git ls-remote --exit-code --tags origin refs/tags/<tag>`, before you write the section and again before you publish: exit 2 means free. Exit 0 means taken: `release blocked`, and never move or delete a tag. Any other exit code is a failed command: retry once, then `release blocked` with its error text.
+  4. **Cut and publish,** after the merge and a `git fetch origin`. The first command takes the section's text from the file. The second publishes it only when there is some, and then reads the release back: the tag, `draft=false` and its link. No such line, or an exit code other than 0, is `release blocked`; never type the text yourself instead.
+
+     ```bash
+     git show <sha>:<changelog file> | awk -v h="## <heading>" '$0==h{on=1;next} on&&/^## /{exit} on' > "$CLAUDE_JOB_DIR/tmp/release-body.md"
+     grep -q '[^[:space:]]' "$CLAUDE_JOB_DIR/tmp/release-body.md" &&
+       gh release create <tag> --target <sha> --title "<heading>" --notes-file "$CLAUDE_JOB_DIR/tmp/release-body.md" &&
+       gh release view <tag> --json tagName,isDraft,url --jq '"\(.tagName) draft=\(.isDraft) \(.url)"'
+     ```
+
 - The merge of the release record or docs PR ends the release: do not wait for the run on the branch it merged into, unless this playbook names a run that merge must still pass.
