@@ -15,6 +15,7 @@ A larger change (a new command, a change to the role briefs or the keeper's rule
 - Small and focused: one change per PR, with its tests in the same PR.
 - No dependencies. Node.js ≥ 22, ES modules, `node --test`. Shell out with `child_process.execFileSync` and an argument array, never a shell string.
 - `roles/*.md` and `lib/` stay repo-agnostic: repo names, paths, ports and workspaces belong in playbooks.
+- Leave `CHANGELOG.md` alone: the maintainer's sessions write its section at release time, and it names your PR.
 - Read [CLAUDE.md](CLAUDE.md): it is the rule set the maintainer's own sessions follow. Its tech-stack, test and branch rules hold for PRs too; its Linear and gstack steps are the maintainer's, not yours.
 
 ## Tests

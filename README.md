@@ -93,6 +93,17 @@ It lets every Claude Code session on this Mac, in any project, run any `flow` co
 
 The keeper is optional for a first session. Without it, sessions die when the Mac reboots and Claude Code retires any background session that sits idle for 8 hours; nothing cleans up their worktrees. See [Keeper](#keeper) to install it.
 
+## Updating
+
+A pull into your clone updates `flow` at once, because the link points there. From the clone:
+
+```sh
+git pull --ff-only
+flow refresh all
+```
+
+Between the two, read the sections of [CHANGELOG.md](CHANGELOG.md) that are new since your last pull: each one says what else to do after pulling, e.g. a LaunchAgent to install again. `flow refresh all` rebuilds the cards of running sessions from the new briefs and prints the names whose card changed; send each of those a message that starts `Card updated:`, so that it reads its card again. There are no version numbers: `main` is the only supported state. To get an email for each release, choose Watch → Custom → Releases on the repo's GitHub page.
+
 ## First session
 
 Each step says what success looks like and what usually goes wrong.
@@ -425,6 +436,7 @@ roles/<role>.md         role briefs (initiative, project, hygiene, build, review
 playbooks/example/      the template playbook flow init --repo copies; your own playbooks live in
                         ~/.product-dev-flow/playbooks/<name>/
 keeper/                 the keeper and its LaunchAgent plist template
+CHANGELOG.md            what changed in each release and what to do after pulling, newest first
 test/                   node --test suites; fixtures/ holds the fake claude, a test playbook, the
                         expected card for each role (fixtures/cards/) and a state dir written by
                         an older flow (fixtures/state-b913f36/)
