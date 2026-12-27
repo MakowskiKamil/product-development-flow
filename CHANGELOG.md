@@ -4,6 +4,12 @@ What changed in product-development-flow, written for people who run `flow` from
 
 Releases are named by their date (UTC); a second release on the same day ends in `.2`. There are no version numbers and no compatibility promise: `main` is the only supported state, and the `version` in `package.json` says nothing. To hear about a release, open the repo on GitHub and choose Watch → Custom → Releases.
 
+## 2026-12-27
+
+One change landed on `main`. Pull with `git pull --ff-only`, then run `flow refresh all` and send each session it names a message that starts `Card updated:`, so that it reads its card again.
+
+Release notes (PR #14, 27 December). The repo now has a changelog, `CHANGELOG.md`, and from this release on every release is also published on the repo's Releases page on GitHub under its date, with the same text. Everything since 29 November is in the changelog's older sections. To get an email for each release, choose Watch → Custom → Releases on the repo's GitHub page. The project brief has a new step, "Release notes": when a playbook names a changelog, the project session writes the section at release time and publishes the release after the merge. Your own playbook names none, so your sessions do nothing new until you copy the "Release notes" item from `playbooks/example/project.md` (under "Merge and release") into your own playbook's `project.md` and fill in its `<…>` names; item 6 of the list in `playbooks/example/README.md` says what they are. README section "Updating".
+
 ## 2026-12-26
 
 Three changes landed on `main`, ending at 49c1e02. Pull with `git pull --ff-only`, then run `flow refresh all` so running sessions get the new briefs.
