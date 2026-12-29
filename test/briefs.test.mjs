@@ -156,14 +156,16 @@ const MAPPING = [
       /The \*\*CI gate\*\* is the CI checks named/, /The \*\*local merge check\*\* is the merge-check test command/, /green CI on the pinned head commit replaces the local merge check/,
       /^- CI: every check GitHub reports on the PR\. A repo whose CI skips jobs by design lists its required checks here by name instead \(only checks that run on every PR\)\. A repo without CI writes `CI: none` here and keeps the local merge check\. A repo whose CI starts some jobs only after others finish \(`needs:`\) or runs several workflows also names its required checks/m, /any other check source \(a bot or app status\) or a workflow that can queue/,
       /One CI wait at a time: start \*\*one\*\* background wait/, /a new one only after the earlier one ended, for a new head or a re-run on the same head/,
-      /`gh pr checks <n>` every 60 seconds, at most 60 polls, going on while the checks are pending \(exit 8\) and, in the first two polls, while GitHub reports no checks yet/,
-      /`bash \$CLAUDE_JOB_DIR\/tmp\/ci-wait\.sh <n>` \(with `run_in_background`\)/, /a timeout signal does not stop `gh`/, /echo "wait ended rc=\$rc"/, /if \[ "\$rc" -eq 8 \]; then again=yes; fi/, /if \[ "\$i" -le 2 \] && printf '%s\\n' "\$out" \| grep -q 'no checks reported'/,
+      /one poll every 60 seconds, at most 60 polls, going on while a run is not completed and, in the first two polls, while GitHub lists no run yet/, /never `gh run watch`, which has no bound/,
+      /`bash \$CLAUDE_JOB_DIR\/tmp\/ci-wait\.sh <n>` \(with `run_in_background`\)/, /a timeout signal does not stop `gh`/, /echo "wait ended state=\$\{state:-unreadable\}"/, /if \[ "\$state" = pending \]; then again=yes; fi/, /if \[ "\$i" -le 2 \] && \[ "\$state" = none \]; then again=yes; fi/,
+      // The script's two reads, their filters word for word: test/ci-wait.test.mjs runs the script with a fake gh that never sees them.
+      /sha=\$\(gh pr view "\$pr" --json headRefOid --jq \.headRefOid 2>\/dev\/null\)/, /state=\$\(gh run list --commit "\$sha" --json status --jq 'if length == 0 then "none" elif all\(\.\[\]; \.status == "completed"\) then "finished" else "pending" end' 2>\/dev\/null\)/,
       // The bound and the pacing of the script itself, not only the prose: the loop, its default, the break, the sleep before each poll.
-      /polls="\$\{2:-60\}"/, /for i in \$\(seq 1 "\$polls"\); do/, /sleep 60\n\s*out=\$\(gh pr checks "\$pr" 2>&1\)/, /if \[ "\$again" = no \]; then break; fi/,
-      /Only the `head` line and no check line: no check reported, never green/,
+      /polls="\$\{2:-60\}"/, /for i in \$\(seq 1 "\$polls"\); do/, /sleep 60\n\s*state=unreadable/, /if \[ "\$again" = no \]; then break; fi/,
     ],
     // PRO-49: the unbounded --watch is replaced by the poll script, which must stay bounded.
-    mustNot: [/gh pr checks <n> --watch/, /^\s*(?:while|until) /m],
+    // PRO-100: nothing here may need a token that can read checks; that form is the README's variant.
+    mustNot: [/gh pr checks/, /statusCheckRollup/, /^\s*(?:while|until) /m],
   },
   {
     rule: "the reviewer gets its PR from its parent; QA starts only after the merge; QA findings go back to the build session",
@@ -371,9 +373,10 @@ const MAPPING = [
       /gh run list --commit <sha> --branch <release branch> --workflow <workflow file> --event push --json databaseId,status,conclusion,createdAt/, /The newest completed run decides/, /every job that ran must be success; a job the workflow skipped does not count/,
       /`git merge-base --all origin\/<target branch> <sha>`/, /`git diff --quiet <base> origin\/<target branch>`/, /Any other exit code, or no base, is a failed command/,
       /`bash \$CLAUDE_JOB_DIR\/tmp\/ci-wait\.sh <n> 5`/, /where a guard or a branch rule refuses a merge while a check is pending, one short wait first/, /never `--watch`/, /a check on the PR that already failed on that commit/,
-      /The merge of the release record or docs PR ends the release: do not wait for the run on the branch it merged into/, /the loop going on until the newest completed run it lists is not `cancelled` .*The bound stays at 60 polls/,
+      /The merge of the release record or docs PR ends the release: do not wait for the run on the branch it merged into/, /the first command in place of its `gh run list` call, and the loop going on until the newest completed run it lists is not `cancelled` .*The bound stays at 60 polls/,
     ],
-    mustNot: [/gh pr checks .*--watch/],
+    // PRO-100: the wait is described against the script in common.md, which calls gh run list.
+    mustNot: [/gh pr checks/],
   },
   {
     // PRO-49 rule 6: one regex for both briefs, so the two cannot drift apart.
@@ -401,11 +404,42 @@ const MAPPING = [
     must: [
       /Local browser tests run with 2 workers: with Playwright, `--workers=2`/, /`npx playwright test <file> --workers=2`/, /No change to the repo's own config/,
       /single-file form of the test command `CLAUDE\.md` or `README\.md` names/,
-      /gh pr view <n> --json headRefOid,statusCheckRollup --jq '"head \\\(\.headRefOid\)", \(\.statusCheckRollup\[\] \| if \.__typename == "CheckRun" then/,
       /gh run view <run-id> --json attempt,jobs --jq '"attempt \\\(\.attempt\)", \(\.jobs\[\] \| .*steps=\\\(\.steps \| length\)/,
       /`gh run rerun <run-id> --failed`/, /`gh pr view <n> --json state,mergeCommit,headRefOid`/,
     ],
     mustNot: [/\\\|/],
+  },
+  {
+    // PRO-100, spec rules 3 to 5 and 7.
+    // protects: the CI-gate read is the three Actions API commands, copy-paste ready, with the rules that keep a missing run, a missing job or another check source from reading as green
+    // fails_when: a command changes, or a reading rule is dropped
+    // no_claim: that GitHub answers them as expected (the PR shows a live read)
+    rule: "example common: the CI-gate read uses the Actions API and is never green by absence",
+    files: ["playbooks/example/common.md"],
+    must: [
+      /^  gh pr view <n> --json headRefOid --jq '"head \\\(\.headRefOid\)"'$/m,
+      /^  gh run list --commit <sha> --json databaseId,workflowName,event,status,conclusion,attempt --jq '\.\[\] \| "run \\\(\.databaseId\) \\\(\.workflowName\) \\\(\.event\) \\\(\.status\) \\\(\.conclusion\) attempt=\\\(\.attempt\)"'$/m,
+      /^  gh run view <run-id> --json jobs --jq '\.jobs\[\] \| "\\\(\.name\)=\\\(if \.status == "completed" then \.conclusion else \.status end \| ascii_upcase\) \\\(\.url\)"'$/m,
+      /every run on the head commit, whatever its workflow or event; of several runs of one workflow for one event only the first one listed, which is the newest\. A re-run keeps its run id and shows its latest attempt/,
+      /the head SHA must equal the SHA you pin\. No run listed, or no job line: no check reported, never green\. A run that is not `completed success` while its job lines are all `SUCCESS` or `SKIPPED` .* is not green either\. A read that fails: retry it once\./,
+      /a check from anywhere else .* is not a workflow run, so these reads never show it\. .*the variant in this folder's README \("What to change", item 8\)/,
+    ],
+  },
+  {
+    // PRO-100, spec rules 7 and 9.
+    // protects: a repo with checks from outside GitHub Actions finds the Checks API wait script and read whole in the README, with the token they need, and item 2 sends it there
+    // fails_when: the script or the read is dropped or cut, the token note goes, or item 2 no longer names the variant
+    // no_claim: that the script runs (test/ci-wait.test.mjs runs it), or that a maintainer replaces both parts
+    rule: "example README: the Checks API variant, whole, with the token note",
+    files: ["playbooks/example/README.md"],
+    must: [
+      /^2\. .*each as the CI-gate read in `common\.md` prints it .*That read shows GitHub Actions jobs only: with another check source, also take the variant in item 8\./m,
+      /^8\. \*\*Checks from outside GitHub Actions \(optional\)\.\*\* .*the login of `gh auth login` or a classic token\. A fine-grained personal access token cannot hold that permission and gets a 403\. Leave out if all your checks are GitHub Actions jobs\.$/m,
+      /polls="\$\{2:-60\}"/, /for i in \$\(seq 1 "\$polls"\); do/, /sleep 60\n\s*out=\$\(gh pr checks "\$pr" 2>&1\)/, /if \[ "\$rc" -eq 8 \]; then again=yes; fi/, /if \[ "\$i" -le 2 \] && printf '%s\\n' "\$out" \| grep -q 'no checks reported'; then again=yes; fi/, /if \[ "\$again" = no \]; then break; fi/, /echo "wait ended rc=\$rc"/,
+      /^     gh pr view <n> --json headRefOid,statusCheckRollup --jq '"head \\\(\.headRefOid\)", \(\.statusCheckRollup\[\] \| if \.__typename == "CheckRun" then "\\\(\.name\)=\\\(if \.status == "COMPLETED" then \.conclusion else \.status end\) \\\(\.detailsUrl\)" else "\\\(\.context\)=\\\(\.state\) \\\(\.targetUrl\)" end\)'$/m,
+      /only the `head` line and no check line means no check reported, never green/,
+    ],
+    mustNot: [/^\s*(?:while|until) /m, /\\\|/],
   },
   {
     // PRO-49 AC6 (review finding): the maintainer's checklist in the example's README, so a copy gets CI: none, named checks and the test-command fallback.
@@ -513,6 +547,18 @@ test("every mapping-table rule is in its destination file", () => {
       const text = read(file);
       for (const pattern of must) assert.match(text, pattern, `${file} lacks "${rule}": ${pattern}`);
       for (const pattern of mustNot) assert.doesNotMatch(text, pattern, `${file} still has "${rule}": ${pattern}`);
+    }
+  }
+});
+
+// protects: PRO-100 acceptance 4: no playbook or role file tells a session to run an unbounded watch, which also needs a token that can read checks
+// fails_when: `gh run watch` or `gh pr checks … --watch` appears anywhere but right after the word "never"
+// no_claim: other ways to wait without a bound
+test("no example playbook or role file runs gh run watch or gh pr checks --watch", () => {
+  for (const dir of ["playbooks/example", "roles"]) {
+    for (const name of fs.readdirSync(path.join(ROOT, dir)).filter((file) => file.endsWith(".md"))) {
+      const text = read(`${dir}/${name}`).replace(/never `[^`\n]*`/g, "");
+      for (const pattern of [/gh run watch/, /gh pr checks[^\n]*--watch/]) assert.doesNotMatch(text, pattern, `${dir}/${name} runs ${pattern}`);
     }
   }
 });

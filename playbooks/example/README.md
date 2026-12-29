@@ -51,10 +51,41 @@ A single session overrides its defaults with `flow spawn … --model <key or cla
 Anything that is not true for your repo. Go through this list in your private copy:
 
 1. **The test command.** It comes from your repo's `CLAUDE.md` or `README.md`, so the md files never name it. Sessions run single test files locally and the full suite in CI, so they need both forms. If your repo names neither, add one line to `common.md` under "Local tests", e.g. `Test command: <full command>; one file: <command> <file>`.
-2. **The CI checks.** The `CI:` line in `common.md` says every check GitHub reports on the PR. If your CI skips jobs by design (path filters, jobs that run only on `main`), starts jobs only after others finish (`needs:`), runs several workflows, has another check source (a bot or app status) or a workflow that can queue (`concurrency:`), list the required checks there by name instead, only checks that run on every PR, each as `gh pr checks` prints it (a matrix job with its suffix, e.g. `test (22)`). A repo without CI writes `CI: none`: sessions then keep the local merge check before each merge.
+2. **The CI checks.** The `CI:` line in `common.md` says every check GitHub reports on the PR. If your CI skips jobs by design (path filters, jobs that run only on `main`), starts jobs only after others finish (`needs:`), runs several workflows, has another check source (a bot or app status) or a workflow that can queue (`concurrency:`), list the required checks there by name instead, only checks that run on every PR, each as the CI-gate read in `common.md` prints it (a matrix job with its suffix, e.g. `test (22)`). That read shows GitHub Actions jobs only: with another check source, also take the variant in item 8. A repo without CI writes `CI: none`: sessions then keep the local merge check before each merge.
    - **Docs-only PRs (optional).** If your CI runs a smaller check set on a PR that changes only documentation, name that set on the same `CI:` line: the paths that count, the checks that must be green and the checks the workflow must report as skipped (skip them per job, so they are still reported). A file a test reads does not count as documentation. Leave out if your repo has no such run.
 3. **Browser tests.** `common.md` passes `--workers=2` for Playwright. Another runner: write its way to run 2 workers there instead. Change only the command, never the repo's config.
 4. **Install steps.** They come from `CLAUDE.md` or `README.md`; add a line to `common.md`'s setup only if your repo names none.
 5. **The release run (optional).** If your repo releases with a PR from one long-lived branch into another, fill in the `<…>` names in `project.md` under "Merge and release": the release-run read (the branch, the workflow file) and the target-branch check. Sessions then merge the release PR on the branch's own green run of that commit. Leave out if your repo has no such run (delete that item).
 6. **Release notes (optional).** If your repo keeps a changelog, fill in the `<…>` names in `project.md` under "Merge and release", "Release notes": the changelog file, the form of the heading and of the tag, and where the section is written (the release PR, or a PR of its own). Project sessions then write a section for every release and publish it as a GitHub release with the same text. Until you fill it in, no section is written. Delete that item if your repo keeps no changelog.
 7. **Private names.** Names of real repos, people or workspaces belong in your private copy only, never in this template.
+8. **Checks from outside GitHub Actions (optional).** The wait and the CI-gate read in `common.md` work with any token that can read the repo's pull requests and Actions, but they see workflow runs only. If a check on your PRs comes from somewhere else (a hosted CI, a deploy service that posts a status), replace both in `common.md` with the Checks API variant below. It sees every check, but it needs a token that can read checks: the login of `gh auth login` or a classic token. A fine-grained personal access token cannot hold that permission and gets a 403. Leave out if all your checks are GitHub Actions jobs.
+   - **The wait** goes on while the checks are pending (`gh pr checks` exits 8) and, in the first two polls, while GitHub reports no checks yet. It is saved and started the same way, and prints `wait ended rc=<code>`; that code is not the gate. Put it in place of the script, and say so in the text above it.
+
+     ```bash
+     #!/bin/bash
+     # ci-wait.sh <pr> [polls]: waits until the PR's checks finish, one poll every 60 s,
+     # at most <polls> (default 60). Prints "wait ended rc=<code>"; the code is not the gate.
+     pr="$1"
+     polls="${2:-60}"
+     for i in $(seq 1 "$polls"); do
+       # sleep first: right after a push or a re-run GitHub still shows the old checks
+       sleep 60
+       out=$(gh pr checks "$pr" 2>&1)
+       rc=$?
+       again=no
+       # exit 8: checks still pending
+       if [ "$rc" -eq 8 ]; then again=yes; fi
+       # GitHub may not have registered the new checks yet
+       if [ "$i" -le 2 ] && printf '%s\n' "$out" | grep -q 'no checks reported'; then again=yes; fi
+       if [ "$again" = no ]; then break; fi
+     done
+     echo "wait ended rc=$rc"
+     ```
+
+   - **The CI-gate read** prints the head SHA, then one line per check, `<name>=<state> <link>`. Put it in place of the three commands and the rules under them. The head SHA must equal the pinned SHA; only the `head` line and no check line means no check reported, never green; a read that fails is retried once.
+
+     ```bash
+     gh pr view <n> --json headRefOid,statusCheckRollup --jq '"head \(.headRefOid)", (.statusCheckRollup[] | if .__typename == "CheckRun" then "\(.name)=\(if .status == "COMPLETED" then .conclusion else .status end) \(.detailsUrl)" else "\(.context)=\(.state) \(.targetUrl)" end)'
+     ```
+
+   - **The release run** (item 5), if you use it: in `project.md`, the copied wait script's call to replace is then `gh pr checks`, not `gh run list`.

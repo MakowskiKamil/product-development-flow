@@ -21,34 +21,43 @@ This repo's workflow: GitHub pull requests into `main`, specs and issues in Line
 
 ### The CI wait and the CI reads
 - CI success never wakes you on its own; failures do. One CI wait at a time: start **one** background wait after you open the PR, and a new one only after the earlier one ended, for a new head or a re-run on the same head. Don't check CI yourself in a loop.
-- The wait is a poll loop: `gh pr checks <n>` every 60 seconds, at most 60 polls, going on while the checks are pending (exit 8) and, in the first two polls, while GitHub reports no checks yet. Save it once in your job's tmp dir as `$CLAUDE_JOB_DIR/tmp/ci-wait.sh` and start it with `bash $CLAUDE_JOB_DIR/tmp/ci-wait.sh <n>` (with `run_in_background`). Worktree guards refuse an inline loop, and a timeout signal does not stop `gh`, so it is a script, not a wrapper. It prints `wait ended rc=<code>`; that code is not the gate.
+- The wait is a poll loop over the workflow runs on the PR's head commit: one poll every 60 seconds, at most 60 polls, going on while a run is not completed and, in the first two polls, while GitHub lists no run yet. Save it once in your job's tmp dir as `$CLAUDE_JOB_DIR/tmp/ci-wait.sh` and start it with `bash $CLAUDE_JOB_DIR/tmp/ci-wait.sh <n>` (with `run_in_background`). Worktree guards refuse an inline loop, and a timeout signal does not stop `gh`, so it is a script, not a wrapper; never `gh run watch`, which has no bound. It prints `wait ended state=<finished|pending|none|unreadable>`; that state is not the gate.
 
   ```bash
   #!/bin/bash
-  # ci-wait.sh <pr> [polls]: waits until the PR's checks finish, one poll every 60 s,
-  # at most <polls> (default 60). Prints "wait ended rc=<code>"; the code is not the gate.
+  # ci-wait.sh <pr> [polls]: waits until every workflow run on the PR's head commit has
+  # finished, one poll every 60 s, at most <polls> (default 60).
+  # Prints "wait ended state=<state>"; the state is not the gate.
   pr="$1"
   polls="${2:-60}"
   for i in $(seq 1 "$polls"); do
-    # sleep first: right after a push or a re-run GitHub still shows the old checks
+    # sleep first: right after a push or a re-run GitHub still shows the old state
     sleep 60
-    out=$(gh pr checks "$pr" 2>&1)
-    rc=$?
+    state=unreadable
+    sha=$(gh pr view "$pr" --json headRefOid --jq .headRefOid 2>/dev/null)
+    if [ -n "$sha" ]; then
+      state=$(gh run list --commit "$sha" --json status --jq 'if length == 0 then "none" elif all(.[]; .status == "completed") then "finished" else "pending" end' 2>/dev/null)
+    fi
     again=no
-    # exit 8: checks still pending
-    if [ "$rc" -eq 8 ]; then again=yes; fi
-    # GitHub may not have registered the new checks yet
-    if [ "$i" -le 2 ] && printf '%s\n' "$out" | grep -q 'no checks reported'; then again=yes; fi
+    if [ "$state" = pending ]; then again=yes; fi
+    # GitHub may not have started the new runs yet
+    if [ "$i" -le 2 ] && [ "$state" = none ]; then again=yes; fi
     if [ "$again" = no ]; then break; fi
   done
-  echo "wait ended rc=$rc"
+  echo "wait ended state=${state:-unreadable}"
   ```
 
-- The CI-gate read, after the wait ended: the head SHA, then one line per check, `<name>=<state> <link>`. The head SHA must equal the SHA you pin. Only the `head` line and no check line: no check reported, never green. A read that fails: retry it once.
+- The CI-gate read, after the wait ended, is three commands: the head SHA; one line per workflow run on that commit; then, for each run that counts, one line per job (a check in the gate's words), `<name>=<STATE> <link>`.
 
   ```bash
-  gh pr view <n> --json headRefOid,statusCheckRollup --jq '"head \(.headRefOid)", (.statusCheckRollup[] | if .__typename == "CheckRun" then "\(.name)=\(if .status == "COMPLETED" then .conclusion else .status end) \(.detailsUrl)" else "\(.context)=\(.state) \(.targetUrl)" end)'
+  gh pr view <n> --json headRefOid --jq '"head \(.headRefOid)"'
+  gh run list --commit <sha> --json databaseId,workflowName,event,status,conclusion,attempt --jq '.[] | "run \(.databaseId) \(.workflowName) \(.event) \(.status) \(.conclusion) attempt=\(.attempt)"'
+  gh run view <run-id> --json jobs --jq '.jobs[] | "\(.name)=\(if .status == "completed" then .conclusion else .status end | ascii_upcase) \(.url)"'
   ```
+
+  - **Which runs count:** every run on the head commit, whatever its workflow or event; of several runs of one workflow for one event only the first one listed, which is the newest. A re-run keeps its run id and shows its latest attempt.
+  - **Never green by absence:** the head SHA must equal the SHA you pin. No run listed, or no job line: no check reported, never green. A run that is not `completed success` while its job lines are all `SUCCESS` or `SKIPPED` (jobs not listed yet, a workflow file GitHub could not read) is not green either. A read that fails: retry it once.
+  - **Only GitHub Actions:** a check from anywhere else (a hosted CI, a deploy service that posts a status) is not a workflow run, so these reads never show it. A repo with such a check uses the variant in this folder's README ("What to change", item 8) instead of this script and this read.
 
 - The run read, for a FAILURE: the check's link is `…/actions/runs/<run-id>/job/<job-id>`. It prints the run's `attempt` (1 means never re-run) and each job with its step count (`steps=0`: the job never started).
 
