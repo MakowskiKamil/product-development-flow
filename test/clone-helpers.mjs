@@ -3,7 +3,7 @@
 // the tests run copies of them and never the ones in this repo.
 
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { FIXED_NOW, ROOT, gitIn, setup } from "./helpers.mjs";
@@ -89,18 +89,6 @@ export function cloneWorld(t, { on = true } = {}) {
       const result = node(path.join(from, "keeper", "flow-keeper.mjs"), args, extraEnv);
       assert.equal(result.status, 0, result.stdout + result.stderr);
       return updateLines(result.stdout);
-    },
-    // The same run while the test goes on; onOutput gets each piece of its log.
-    keeperAsync(onOutput) {
-      return new Promise((resolve) => {
-        const child = spawn(process.execPath, [path.join(clone, "keeper", "flow-keeper.mjs")], { env });
-        let stdout = "";
-        child.stdout.on("data", (chunk) => {
-          stdout += chunk;
-          onOutput(stdout);
-        });
-        child.on("close", () => resolve(updateLines(stdout)));
-      });
     },
     setPlaybook: (changes) => setPlaybookIn(ctx, changes),
     // Commits these files on main in the work clone, pushes them and returns the commit.

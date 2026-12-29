@@ -27,6 +27,21 @@ test("with the switch off the keeper leaves a pending request alone", (t) => {
   assert.deepEqual(Object.keys(w.requestOf(TAG)).sort(), ["commit", "playbook", "project", "requestedAt", "status", "tag"]);
 });
 
+// protects: criterion 15: a state dir without an updates/ folder, with the switch off or on (the time between flow update on and the first request), makes a keeper run exit 0 without an update line and without writing anything, and flow tree works as before
+// fails_when: the missing folder ends the run, is logged or is created
+// no_claim: older state dirs (compat.test.mjs reads one)
+test("a state dir without requests changes nothing for the keeper", (t) => {
+  for (const on of [false, true]) {
+    const w = cloneWorld(t, { on });
+    const before = { state: gitIn(w.state, ["rev-parse", "HEAD"]), head: w.head(), besideState: fs.readdirSync(w.root).sort() };
+    assert.deepEqual(w.keeper(), []); // asserts exit 0
+    assert.equal(w.flow(["tree"]).status, 0);
+    assert.ok(!fs.existsSync(path.join(w.state, "updates")));
+    assert.equal(w.untracked(), "");
+    assert.deepEqual({ state: gitIn(w.state, ["rev-parse", "HEAD"]), head: w.head(), besideState: fs.readdirSync(w.root).filter((name) => name !== "fake-claude.log").sort() }, before);
+  }
+});
+
 // protects: spec section 13: a config.json that is not valid JSON, or a keeperUpdate that is not exactly true, counts as off: the step does nothing and logs nothing
 // fails_when: a broken config.json stops the keeper run, is logged by the step, or lets the update through; "yes" or 1 counts as on
 // no_claim: what other commands say about a broken config.json
@@ -135,6 +150,7 @@ test("--dry-run describes the update and changes nothing", (t) => {
     fetchHead: fs.existsSync(path.join(w.clone, ".git", "FETCH_HEAD")),
     state: gitIn(w.state, ["rev-parse", "HEAD"]),
     stateStatus: w.untracked(),
+    besideState: fs.readdirSync(w.root).filter((name) => name !== "fake-claude.log"),
     cards: w.cards(),
   });
   const before = everything();

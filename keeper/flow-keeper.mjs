@@ -36,7 +36,7 @@
 // install commands (with --replace: the switch away from that older LaunchAgent);
 // --plist prints the rendered LaunchAgent plist. Neither installs anything.
 
-import { spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -61,7 +61,7 @@ import {
 } from "../lib/claudeJobs.mjs";
 import { render } from "../lib/cards.mjs";
 import { FlowError } from "../lib/fail.mjs";
-import { CLONE, isAncestor, isThisClone, keeperFilesChanged, keeperUpdateOn, readRequests, setWaiting, shownKeeperFiles } from "../lib/keeperUpdate.mjs";
+import { CLONE, isAncestor, isThisClone, keeperFilesChanged, keeperUpdateOn, lastLoggedLine, readRequests, rememberLoggedLine, setWaiting, shownKeeperFiles } from "../lib/keeperUpdate.mjs";
 import { absoluteBin, onPath, quote, refuseWorktreeCheckout, xmlEscape } from "../lib/launchd.mjs";
 import { loadPlaybook } from "../lib/playbook.mjs";
 import { recordPath } from "../lib/records.mjs";
@@ -790,16 +790,22 @@ function updateClone() {
     reason = firstLine(error.message);
   }
   if (!reason) return;
-  // Logged once, not every 5 minutes: the request keeps the reason, and the line is
-  // printed again only when the reason changes. A dry run writes nothing, so it prints
-  // the line every time.
-  if (!DRY_RUN && request.waiting === reason) return;
-  log(`update ${request.tag}: waiting: ${reason}`);
-  if (DRY_RUN) return;
+  const line = `update ${request.tag}: waiting: ${reason}`;
+  if (DRY_RUN) return log(line); // writes nothing, so it prints the line every time
+  if (line !== lastLoggedLine()) {
+    log(line);
+    try {
+      rememberLoggedLine(line);
+    } catch (error) {
+      log(`update ${request.tag}: ${firstLine(error.message)}; the line above repeats every run`);
+    }
+  }
+  if (request.waiting === reason) return;
   try {
     setWaiting(request, reason);
   } catch (error) {
-    log(`update ${request.tag}: request not updated (${firstLine(error.message)}); retried next run`);
+    // A FlowError is the held state lock: nothing to add, the next run stores the reason.
+    if (!(error instanceof FlowError)) log(`update ${request.tag}: request not updated (${firstLine(error.message)}); retried next run`);
   }
 }
 
@@ -907,14 +913,17 @@ function pullTo(commit, base) {
 // A new process of the updated clone: this one still runs the code from before the pull.
 // SIGKILL, because flow ignores SIGTERM.
 function finishInClone(tag) {
-  const result = spawnSync(process.execPath, [path.join(CLONE, "bin", "flow.mjs"), "update", "finish", tag], {
-    cwd: CLONE,
-    encoding: "utf8",
-    timeout: FINISH_TIMEOUT_MS,
-    killSignal: "SIGKILL",
-  });
-  if (result.error) return { error: firstLine(result.error.message) };
-  if (result.status !== 0) return { error: firstLine(result.stderr) || `exit ${result.status ?? result.signal}` };
+  try {
+    execFileSync(process.execPath, [path.join(CLONE, "bin", "flow.mjs"), "update", "finish", tag], {
+      cwd: CLONE,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: FINISH_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+    });
+  } catch (error) {
+    return { error: firstLine(error.stderr ?? "") || firstLine(error.message) };
+  }
   const done = readRequests().find((request) => request.tag === tag && request.status === "done");
   return done ? { changed: done.tell.length } : { error: "flow update finish left the request open" };
 }

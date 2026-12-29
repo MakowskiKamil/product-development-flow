@@ -154,29 +154,50 @@ test("check 9: a release that changes the keeper is the owner's to pull", (t) =>
   assertHeldBack(w, "changes the keeper: keeper/new.mjs, lib/launchd.mjs, lib/state.mjs; the owner previews and pulls");
 });
 
-// protects: criterion 6, check 10: a held state lock holds the pull back with the holder named, once for the same holder and again for another
-// fails_when: the clone changes under a running flow command, the keeper waits for the lock without a bound, or takes a live holder's lock
-// no_claim: that every flow command finishes within 5 s
-test("check 10: the state lock must be free", async (t) => {
+// protects: criterion 6, check 10: a state lock held for whole runs holds the pull back with the holder named: one line across two runs with the same holder, a new line for another holder; a run waits for it once, not again to store the reason; once it is free the update goes through
+// fails_when: the clone changes under a running flow command, a held lock is logged every run or with a second line, the keeper waits 45 s more for the lock it just found held, or takes a live holder's lock
+// no_claim: that flow update status shows this reason (it needs the same lock)
+test("check 10: the state lock must be free", (t) => {
   const w = cloneWorld(t);
   w.seedRequest(TAG, w.release(TAG));
-  const before = { head: w.head(), cards: w.cards() };
+  const before = { head: w.head(), cards: w.cards(), request: w.requestOf(TAG) };
   const lock = path.join(w.state, ".lock");
   const since = new Date().toISOString();
-  // This test process is the live holder; it lets go when the reason is in the log, so
-  // that the keeper can store it.
-  const runHeld = (command) => {
-    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, command, startedAt: since }));
-    return w.keeperAsync((log) => /waiting: state is locked/.test(log) && fs.rmSync(lock, { force: true })).finally(() => fs.rmSync(lock, { force: true }));
+  const hold = (command) => fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, command, startedAt: since })); // this live process
+  const line = (command) => `update ${TAG}: waiting: state is locked by pid ${process.pid} (${command}, since ${since})`;
+  const run = () => {
+    const started = Date.now();
+    const lines = w.keeper();
+    assert.ok(Date.now() - started < 45_000, "the run waited for the lock again");
+    assert.ok(fs.existsSync(lock), "the holder's lock is left alone");
+    assert.deepEqual({ head: w.head(), cards: w.cards(), request: w.requestOf(TAG) }, before);
+    return lines;
   };
-  const reason = (command) => `state is locked by pid ${process.pid} (${command}, since ${since})`;
 
-  assert.deepEqual(await runHeld("flow spawn"), [`update ${TAG}: waiting: ${reason("flow spawn")}`]);
-  assert.equal(w.requestOf(TAG).waiting, reason("flow spawn"));
-  assert.deepEqual(await runHeld("flow spawn"), []);
-  assert.deepEqual(await runHeld("flow plan"), [`update ${TAG}: waiting: ${reason("flow plan")}`]);
-  assert.equal(w.requestOf(TAG).status, "pending");
-  assert.deepEqual({ head: w.head(), cards: w.cards() }, before);
+  hold("flow spawn");
+  assert.deepEqual(run(), [line("flow spawn")]);
+  assert.deepEqual(run(), []);
+  hold("flow plan");
+  assert.deepEqual(run(), [line("flow plan")]);
+  fs.rmSync(lock);
+  assert.match(w.keeper().join("\n"), /^update rel-2026-12-30: pulled [^\n]*$/);
+});
+
+// protects: criterion 6 for a check before the lock: with the lock held throughout, its reason is still logged once and with no second line, and reaches the request once the lock is free
+// fails_when: a reason that cannot be stored is logged every run, or is never stored
+// no_claim: -
+test("a reason that cannot be stored yet is logged once and stored later", (t) => {
+  const w = cloneWorld(t);
+  w.seedRequest(TAG, w.release(TAG));
+  gitIn(w.clone, ["checkout", "-q", "-b", "my-fix"]);
+  const lock = path.join(w.state, ".lock");
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, command: "flow spawn", startedAt: new Date().toISOString() }));
+  assert.deepEqual(w.keeper(), [`update ${TAG}: waiting: on branch my-fix, not main`]);
+  assert.deepEqual(w.keeper(), []);
+  assert.equal(w.requestOf(TAG).waiting, undefined);
+  fs.rmSync(lock);
+  assert.deepEqual(w.keeper(), []);
+  assert.equal(w.requestOf(TAG).waiting, "on branch my-fix, not main");
 });
 
 // protects: a merge git refuses (an untracked file in the way) is a reason to wait, with git's first line, and the state lock is free again
