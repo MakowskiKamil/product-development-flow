@@ -579,7 +579,7 @@ test("the review steps and the QA brief know no docs-only check set", () => {
 // The flow commands each role runs (plan of sessions, PRO-4 obligations).
 const COMMANDS = {
   initiative: ["flow spawn project", "flow note <initiative>", "flow archive <project session slug>", "flow tree"],
-  project: ["flow phase", "flow plan <project>", "flow note", "flow spawn <issue>", "flow set <child slug>", "flow archive <child slug>", "flow tree"],
+  project: ["flow phase", "flow plan <project>", "flow note", "flow spawn <issue>", "flow set <child slug>", "flow archive <child slug>", "flow update request <project>", "flow update status", "flow tree"],
   hygiene: ["flow plan H", "flow note", "flow spawn <issue>", "flow set <child slug>", "flow archive <child slug>", "flow tree"],
   build: ["flow set <your slug> branch=", "flow set <your slug> pr=", "flow tree"],
   review: ["flow set <your slug> pr=", "flow tree"],
@@ -777,6 +777,19 @@ test("cards for all six roles render from the example playbook", (t) => {
   assertCardParts(cards, PLAYBOOK_DIR);
   for (const role of ROLES) assert.match(cards[role], /^## 3\. Playbook \(mine\)$/m, role);
   assert.match(cards.build, /^- Linear issue: https:\/\/linear\.app\/example-workspace\/issue\/APP-309$/m);
+});
+
+// protects: criterion 13: the project card, and no other role's, carries the release item that asks for the update, waits and sends the messages; the example playbook's own item names the request, the wait script and both refusals, and stays switched off until the maintainer fills in its <…>
+// fails_when: the item is lost or lands in another role's card, or a stranger's copy of the example asks for an update after every release
+// no_claim: that a session follows it; the script itself (flow-update.test.mjs runs it)
+test("project cards carry the update after the release", (t) => {
+  const cards = renderAllCards(t, "example");
+  for (const role of ROLES) assert.equal(cards[role].includes("- **Update after the release.** When the playbook names an update request,"), role === "project", role);
+  const text = read("playbooks/example/project.md");
+  const item = text.slice(text.indexOf("- **Update after the release**"), text.indexOf("- The merge of the release record"));
+  for (const part of ["until then this playbook names no update request", "Update request: `<yes", "flow update request <project> --commit <sha> --tag <tag>", "update-wait.sh", "keeper update is off", "changes the keeper"]) {
+    assert.ok(item.includes(part), `the example's item lacks ${part}`);
+  }
 });
 
 // --- The docs a stranger reads (README.md, CLAUDE.md, CONTRIBUTING.md, SECURITY.md, LICENSE) ---
