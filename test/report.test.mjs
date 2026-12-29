@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { parseHistory, projectRows, sessionRows } from "../lib/report.mjs";
+import { readLines, testKind } from "../lib/reportTranscripts.mjs";
 import { assertRefusal, gitIn, setup } from "./helpers.mjs";
 
 const TABLES = ["projects", "sessions", "messages", "waits", "tests", "prs", "ci"];
@@ -38,8 +39,24 @@ function world(t) {
     assert.equal(result.stderr, "");
     return result.stdout.trimEnd().split("\n");
   };
+  // Writes a session's transcript: one line per event, a string as it is.
+  ctx.transcript = (sessionId, events) => {
+    const dir = path.join(ctx.claudeHome, "projects", "-app");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${sessionId}.jsonl`), events.map((event) => `${typeof event === "string" ? event : JSON.stringify(event)}\n`).join(""));
+  };
   return ctx;
 }
+
+// Events of a transcript, written by hand in Claude Code's format. time: "HH:MM[:SS]" UTC
+// on 2026-12-23, or a whole instant.
+const instant = (time) => (time.includes("T") ? time : `2026-12-23T${time.length === 5 ? `${time}:00` : time}.000Z`);
+const call = (time, name, input, id = "toolu_0") => ({ type: "assistant", timestamp: instant(time), message: { role: "assistant", content: [{ type: "text", text: "…" }, { type: "tool_use", id, name, input }] } });
+const result = (time, id, { error, ...toolUseResult } = {}) => ({ type: "user", timestamp: instant(time), toolUseResult, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, is_error: error, content: "output" }] } });
+const typed = (time, kind, text = "a text") => ({ type: "user", timestamp: instant(time), ...(kind ? { origin: { kind } } : {}), message: { role: "user", content: text } });
+// The same, arrived while the session was busy.
+const queued = (time, kind, text = "a text") => ({ type: "attachment", timestamp: instant(time), attachment: { type: "queued_command", prompt: text, origin: { kind } } });
+const notice = (id, summary) => `<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>completed</status>\n<summary>${summary}</summary>\n</task-notification>`;
 
 const project = (id, name, more = {}) => ({ [`projects/${id}/project.json`]: { id, name, initiative: "I-1", phase: "running", playbook: "test", slug: id.toLowerCase(), ...more } });
 const record = (slug, more = {}) => ({ slug, role: "build", project: "P-APP-1", issue: "APP-1", model: "opus", effort: "high", pr: null, status: "running", createdAt: "2026-12-20T07:59:00Z", cleanedAt: null, ...more });
@@ -112,13 +129,14 @@ test("flow report takes --only and refuses unknown tables and periods", (t) => {
   refused(["7d", "today"], { first: /^flow report: unexpected argument "today"$/, fix: new RegExp(`^fix: ${USAGE}$`) });
 });
 
-// protects: AC1: without a period the report covers the seven days that end now; when the clocks changed inside the period the first line names both offsets
-// fails_when: no argument means today, or a period across a clock change claims one offset for all its times
-// no_claim: a period across two clock changes that ends in the offset it began with
+// protects: AC1: without a period the report covers the seven days that end now; the first line names every offset that occurs inside the period, also when it ends in the offset it began with
+// fails_when: no argument means today, or a period across one or two clock changes claims one offset for all its times
+// no_claim: which of the times below is in which offset
 test("flow report without a period covers the last seven days", (t) => {
   const ctx = world(t);
   assert.equal(ctx.report()[0], "# flow report: 2026-12-22 09:10 to 2026-12-29 09:10 local (UTC+01:00)");
-  assert.equal(ctx.report("2026-10-24..2026-10-26")[0], "# flow report: 2026-10-24 00:00 to 2026-10-26 23:59 local (UTC+02:00, then UTC+01:00)");
+  assert.equal(ctx.report("2026-10-24..2026-10-26")[0], "# flow report: 2026-10-24 00:00 to 2026-10-26 23:59 local (UTC+02:00 and UTC+01:00)");
+  assert.equal(ctx.report("2026-01-10..2026-12-20", "--only", "ci")[0], "# flow report: 2026-01-10 00:00 to 2026-12-20 23:59 local (UTC+01:00 and UTC+02:00)");
   const west = ctx.run(["report", "today"], { TZ: "America/St_Johns" });
   assert.match(west.stdout, /^# flow report: 2026-12-29 00:00 to 2026-12-29 23:59 local \(UTC-03:30\)\n/);
 });
@@ -277,15 +295,241 @@ test("a cell cannot break its table", (t) => {
   assert.equal(rowsOf(ctx.report("--only", "projects"), "projects")[0][0], "P-APP-1 a/b c d");
 });
 
+// --- what the transcripts hold ---------------------------------------------------------------------
+
+// protects: AC4: one row per SendMessage call in the period, oldest first across sessions, with the leading [WORD] as its tag, n/a without one; To is the slug of the record with that name, with or without the session's reference, else other; no other text of a message is printed; a session without a transcript is listed by slug under Limits
+// fails_when: a message's text or an unknown receiver's name reaches the output, a word inside the text counts as the tag, a message outside the period is a row, or a missing transcript is silent
+// no_claim: that the message arrived, or that Claude Code keeps this event format
+test("flow report prints one row per message with its tag and no other text", (t) => {
+  const ctx = world(t);
+  ctx.seed(
+    records(
+      record("app-1-build", { name: "I-1·P-APP-1·APP-1 Search", sessionId: "s-build" }),
+      record("p-app-1", { name: "(P) I-1·Search P-APP-1", role: "project", issue: null, sessionId: "s-project" }),
+      record("app-2-qa", { name: "I-1·P-APP-1·APP-2 Filters", role: "qa", issue: "APP-2", sessionId: "s-gone" }),
+    ),
+  );
+  const parent = "(P) I-1·Search P-APP-1";
+  ctx.transcript("s-build", [
+    call("2026-12-21T22:59:59.999Z", "SendMessage", { to: parent, message: "[DONE] the day before the period" }),
+    call("08:00", "SendMessage", { to: parent, summary: "SECRET-summary", message: "[BLOCKED] SECRET-text: [DONE] is not the tag" }),
+    call("08:20", "SendMessage", { to: `${parent} [3fa9c1]`, message: "SECRET-text [ASK] in the middle" }),
+    call("08:30", "SendMessage", { to: "SECRET-helper", message: "[not a tag] SECRET-text" }),
+    call("08:40", "SendMessage", { to: parent, notify_when_idle: true }),
+    call("08:50", "Read", { message: "[DONE]" }),
+  ]);
+  ctx.transcript("s-project", [call("08:10", "SendMessage", { to: "I-1·P-APP-1·APP-1 Search", message: "\n[FYI] SECRET-text" })]);
+  const lines = ctx.report(WEEK, "--only", "messages");
+  assert.ok(lines.includes("| Time | Slug | Role | Project | Issue | To | Tag |"), lines.join("\n"));
+  const build = ["app-1-build", "build", "P-APP-1", "APP-1"];
+  assert.deepEqual(rowsOf(lines, "messages"), [
+    ["2026-12-23 09:00", ...build, "p-app-1", "[BLOCKED]"],
+    ["2026-12-23 09:10", "p-app-1", "project", "P-APP-1", "n/a", "app-1-build", "[FYI]"],
+    ["2026-12-23 09:20", ...build, "p-app-1", "n/a"],
+    ["2026-12-23 09:30", ...build, "other", "n/a"],
+    ["2026-12-23 09:40", ...build, "p-app-1", "n/a"],
+  ]);
+  assert.equal(sectionOf(lines, "messages")[3], "Sessions without a transcript: app-2-qa");
+  assert.doesNotMatch(lines.join("\n"), /SECRET/);
+});
+
+// protects: AC5 and the project rulings: a push or a question opens a wait when none is open; a typed message closes it (a user event or one queued while the session was busy), and so does the answer to a question asked since it opened; Phase is the project's at Asked from the history, before its first phase entry what that entry came from, without any entry the project file's; Ask is the first 100 characters, the only text printed
+// fails_when: a second push opens a wait, a message of another session, a task notification, an event without an origin, a failed question or the answer to an earlier question closes one, an open wait gets a time, or the owner's reply is printed
+// no_claim: that a push needed an answer, or that the owner did not answer elsewhere
+test("flow report prints one row per wait on the owner", (t) => {
+  const ctx = world(t);
+  const coordinator = { role: "project", issue: null };
+  ctx.seed({
+    ...project("P-APP-1", "Search", { phase: "issues" }),
+    ...project("P-APP-2", "Export", { phase: "intake" }),
+    ...records(
+      record("p-app-1", { ...coordinator, sessionId: "s-1" }),
+      record("p-app-2", { ...coordinator, project: "P-APP-2", sessionId: "s-2" }),
+      record("i-1", { role: "initiative", project: null, issue: null, sessionId: "s-3" }),
+    ),
+  });
+  ctx.history([["2026-12-23T09:00:00Z", "phase P-APP-1: spec → issues"]]);
+  const question = (text) => ({ questions: [{ question: text }, { question: "SECRET-second" }] });
+  ctx.transcript("s-1", [
+    typed("07:59", "human", "SECRET-first line"),
+    call("08:00", "PushNotification", { message: "Spec | ready\nto read" }),
+    typed("08:10", "peer"),
+    typed("08:11", "task-notification"),
+    queued("08:12", "peer"),
+    typed("08:13"),
+    call("08:15", "PushNotification", { message: "SECRET-second push" }),
+    typed("08:30", "human", "SECRET-reply"),
+
+    call("10:00", "AskUserQuestion", question("Merge now?"), "q-1"),
+    result("10:01", "q-1", { error: true }),
+    call("10:05", "AskUserQuestion", question("SECRET-again"), "q-2"),
+    result("12:00", "q-2", { answers: { again: "SECRET-answer" } }),
+
+    call("13:00", "AskUserQuestion", question(`😀${"x".repeat(120)}`), "q-3"),
+    queued("13:15", "human", "SECRET-reply"),
+
+    call("14:00", "PushNotification", { message: "Released" }),
+    result("14:01", "q-3"),
+  ]);
+  ctx.transcript("s-2", [call("08:05", "PushNotification", { message: "Which one?" })]);
+  ctx.transcript("s-3", [call("08:06", "PushNotification", {})]);
+  const lines = ctx.report(WEEK, "--only", "waits");
+  assert.ok(lines.includes("| Slug | Role | Project | Phase | Asked | Via | Answered | By | Hours | Ask |"), lines.join("\n"));
+  const search = ["p-app-1", "project", "P-APP-1"];
+  const open = ["n/a", "n/a", "n/a"];
+  const stillOpen = [
+    ["p-app-2", "project", "P-APP-2", "intake", "2026-12-23 09:05", "push", ...open, "Which one?"],
+    ["i-1", "initiative", "n/a", "n/a", "2026-12-23 09:06", "push", ...open, "n/a"],
+    [...search, "issues", "2026-12-23 15:00", "push", ...open, "Released"],
+  ];
+  assert.deepEqual(rowsOf(lines, "waits"), [
+    [...search, "spec", "2026-12-23 09:00", "push", "2026-12-23 09:30", "typed", "0.5", "Spec / ready to read"],
+    ...stillOpen.slice(0, 2),
+    [...search, "issues", "2026-12-23 11:00", "question", "2026-12-23 13:00", "question", "2.0", "Merge now?"],
+    [...search, "issues", "2026-12-23 14:00", "question", "2026-12-23 14:15", "typed", "0.3", `😀${"x".repeat(99)}`],
+    stillOpen[2],
+  ]);
+  assert.doesNotMatch(lines.join("\n"), /SECRET/);
+  assert.deepEqual(rowsOf(ctx.report("today", "--only", "waits"), "waits"), stillOpen);
+});
+
+// protects: AC6 and the plan review's addition 1: a command is a test run of the first kind in the list whose runner stands where a command starts, after &&, ||, ;, | or a line break and after (, {, NAME=value, npx, time, exec or a path; the lines of a heredoc's body are no commands, what stands around them is
+// fails_when: a runner's name in an argument, a file name, a heredoc or another tool's name counts, one of the listed forms does not, or a << that opens no heredoc hides the lines after it
+// no_claim: a suite inside a script file, or a runner behind another word (timeout 60, npx --yes)
+test("testKind finds the runner a command starts", () => {
+  const kinds = {
+    playwright: ["npx playwright test", "cd web && CI=1 npx playwright test --workers=2 | tail -5", "npm test; npx playwright test"],
+    vitest: ["vitest", "CI=1 npx vitest run", "NAME='a b' OTHER=\"c d\" time vitest run", "./node_modules/.bin/vitest run src/a.test.ts", "(cd web && vitest)"],
+    jest: ["exec jest --ci"],
+    mocha: ["true || mocha test/"],
+    "node-test": ["node --test", "node --import ./setup.mjs --test test/x.test.mjs", "/opt/bin/node --test x"],
+    "npm-script": ["npm test", "cd web && npm test", "npm --prefix web test", "npm --prefix web run test:unit", "npm run e2e", "echo start\nnpm run check-tests", "(npm test) > log 2>&1", "(time npm test)", "{ npm test; } | tail -5"],
+  };
+  kinds.vitest.push("(CI=1 npx vitest run)", "cat > x.txt <<EOF\nnpm test\nEOF\nnpx vitest", "cat <<'A' <<B > x && vitest\nnpm test\nA\nnpm test\nB", "cat <<<word\nvitest", "echo $((1<<2))\nvitest");
+  for (const [kind, commands] of Object.entries(kinds)) for (const command of commands) assert.equal(testKind(command), kind, command);
+  const none = ["node --test-reporter=spec x.mjs", "npm run build", "cat test/x.mjs", "git commit -m \"fix vitest\"", "grep -r \"npm test\" .", "npx playwright install", "jest-worker", "vitest.config.ts", "npm install jest", "node x.mjs", "",
+    "cat > x.sh <<EOF\nnpx playwright test\nEOF", "cat > x.sh << 'EOF'\nnpm test\n\tEOF\nnpm test\nEOF\nchmod +x x.sh", "cat <<-\"END\"\n\tnpm test\n\tEND", "git commit -m \"$(cat <<'EOF'\nnpm test\nEOF\n)\""];
+  for (const command of none) assert.equal(testKind(command), undefined, command);
+});
+
+// protects: AC6 and the project rulings: a foreground run ends at its tool result, error or ok; a background run and one Claude Code moved to the background (Background moved) end at the task notification that names them, a user event or a queued one, with the result its exit code gives; what has no notification prints n/a; no text of a command is printed
+// fails_when: a background call's or a moved call's immediate result counts as its end, a notification of another task ends a run, an exit code in the command's description is read as the run's, or a command's text reaches the output
+// no_claim: that ok means the tests passed (a pipe hides the exit code)
+test("flow report prints one row per test run with its end and result", (t) => {
+  const ctx = world(t);
+  ctx.seed(records(record("app-1-build", { sessionId: "s-1" })));
+  const background = { command: "npx vitest run --token=SECRET-token", run_in_background: true };
+  const moved = { backgroundTaskId: "b1", timedOutAfterMs: 120000 };
+  ctx.transcript("s-1", [
+    call("08:00", "Bash", { command: "API_KEY=SECRET-key npm test -- SECRET-file" }, "fails"),
+    result("08:01:30", "fails", { error: true }),
+    call("08:02", "Bash", { command: "cat test/x.mjs" }, "no-run"),
+    call("08:03", "Bash", { command: "node --test" }, "passes"),
+    result("08:03:02", "passes"),
+    call("08:04", "Bash", background, "told"),
+    result("08:04:01", "told", { backgroundTaskId: "b1" }),
+    typed("08:05", "task-notification", notice("another", "Background command (exit code 1)")),
+    typed("08:06", "peer", notice("told", "Background command (exit code 1)")),
+    typed("08:07", "task-notification", notice("told", 'Background command "SECRET exit code 1" completed (exit code 0)')),
+    call("08:10", "Bash", background, "told-busy"),
+    queued("08:11", "task-notification", notice("told-busy", "Background command failed with exit code 143")),
+    call("08:12", "Bash", background, "no-code"),
+    typed("08:13", "task-notification", notice("no-code", "Background command was stopped")),
+    call("08:14", "Bash", background, "untold"),
+    call("08:15", "Bash", { command: "npx playwright test" }, "moved"),
+    result("08:17", "moved", moved),
+    queued("08:20", "task-notification", notice("moved", "Background command failed with exit code 1")),
+    call("08:21", "Bash", { command: "npx playwright test" }, "moved-untold"),
+    result("08:23", "moved-untold", moved),
+  ]);
+  const lines = ctx.report(WEEK, "--only", "tests");
+  assert.ok(lines.includes("| Slug | Role | Issue | Kind | Started | Ended | Seconds | Background | Result | load1 start | load1 end |"), lines.join("\n"));
+  const row = (kind, started, ended, ...rest) => ["app-1-build", "build", "APP-1", kind, `2026-12-23 ${started}`, ended ? `2026-12-23 ${ended}` : "n/a", ...rest, "n/a", "n/a"];
+  assert.deepEqual(rowsOf(lines, "tests"), [
+    row("npm-script", "09:00", "09:01", "90", "no", "error"),
+    row("node-test", "09:03", "09:03", "2", "no", "ok"),
+    row("vitest", "09:04", "09:07", "180", "yes", "ok"),
+    row("vitest", "09:10", "09:11", "60", "yes", "error"),
+    row("vitest", "09:12", "09:13", "60", "yes", "n/a"),
+    row("vitest", "09:14", null, "n/a", "yes", "n/a"),
+    row("playwright", "09:15", "09:20", "300", "moved", "error"),
+    row("playwright", "09:21", null, "n/a", "moved", "n/a"),
+  ]);
+  assert.doesNotMatch(lines.join("\n"), /SECRET/);
+});
+
+// protects: AC6: the load cells hold load1 of the sample nearest to the start and the end, 90 seconds away at most, also from the next month's file; a load log that cannot be read gives an n/a line and the rows still print
+// fails_when: a farther sample or the first one in reach is taken, a run at a month's end loses its load, or a broken log stops the report
+// no_claim: that the load came from this run
+test("flow report prints the load at the start and the end of a test run", (t) => {
+  const ctx = world(t);
+  ctx.env.FLOW_NOW = "2027-01-02T08:00:00Z";
+  ctx.seed(records(record("app-1-build", { sessionId: "s-1" })));
+  const run = (id, from, to) => [call(from, "Bash", { command: "npm test" }, id), result(to, id)];
+  ctx.transcript("s-1", [...run("a", "08:00:30", "08:03:30"), ...run("b", "09:00", "09:01:31"), ...run("c", "2026-12-31T23:59:50.000Z", "2027-01-01T00:00:40.000Z")]);
+  const load = path.join(ctx.root, "load");
+  fs.mkdirSync(load);
+  const log = (month, ...samples) => fs.writeFileSync(path.join(load, `${month}.csv`), `${["time,load1", ...samples].join("\n")}\n`);
+  log("2026-12", "2026-12-23T07:59:30Z,1", "2026-12-23T08:00:20Z,2.5", "2026-12-23T08:01:30Z,3", "2026-12-23T08:05:00Z,4", "2026-12-23T08:58:29Z,5", "2026-12-23T09:03:01Z,6");
+  log("2027-01", "2027-01-01T00:00:30Z,7");
+  const cells = () => rowsOf(ctx.report("2026-12-23..2027-01-01", "--only", "tests"), "tests").map((row) => row.slice(-2));
+  assert.deepEqual(cells(), [["2.50", "4.00"], ["n/a", "6.00"], ["7.00", "7.00"]]);
+
+  fs.rmSync(path.join(load, "2026-12.csv"));
+  fs.mkdirSync(path.join(load, "2026-12.csv"));
+  const lines = ctx.report("2026-12-23..2027-01-01", "--only", "tests");
+  assert.match(sectionOf(lines, "tests")[3], /^n\/a: the load log: cannot read .*2026-12\.csv: EISDIR/);
+  assert.deepEqual(rowsOf(lines, "tests").map((row) => row.slice(-2)), Array(3).fill(["n/a", "n/a"]));
+});
+
+// protects: AC9 and the plan review's addition 5: a missing claude home gives one n/a line in each of the three transcript tables and exit 0; a transcript that cannot be read is named and the other sessions' rows still print; lines that are not JSON are skipped and counted
+// fails_when: a missing home or one broken transcript stops the report or goes unnoticed, or a broken line hides the lines after it
+// no_claim: an event that is JSON in a shape Claude Code does not write today
+test("flow report says which transcripts it could not read", (t) => {
+  const ctx = world(t);
+  ctx.seed(records(record("app-1-build", { sessionId: "s-1" }), record("app-2-build", { sessionId: "s-2" })));
+  const events = [call("08:00", "SendMessage", { to: "x", message: "m" }), call("08:01", "PushNotification", { message: "p" }), call("08:02", "Bash", { command: "npm test" })];
+  ctx.transcript("s-1", ["{ half an event", "null", "", { type: "user" }, ...events, "{ cut off"]);
+  fs.mkdirSync(path.join(ctx.claudeHome, "projects", "-app", "s-2.jsonl"));
+  const tables = ["messages", "waits", "tests"];
+  const lines = ctx.report(WEEK);
+  for (const name of tables) {
+    const [, , , unread, skipped, blank] = sectionOf(lines, name);
+    assert.match(unread, /^n\/a: the transcript of app-2-build: EISDIR/, name);
+    assert.deepEqual([skipped, blank], ["Transcript lines skipped because they are not JSON: 2", ""], name);
+    assert.equal(rowsOf(lines, name).length, 1, name);
+  }
+  ctx.env.FLOW_CLAUDE_HOME = path.join(ctx.root, "nowhere");
+  const without = ctx.report(WEEK);
+  for (const name of tables) {
+    const [, , , unread, , rows] = sectionOf(without, name);
+    assert.match(unread, /^n\/a: the transcripts in .*nowhere: ENOENT/, name);
+    assert.equal(rows, "no rows in this period", name);
+  }
+  assert.equal(rowsOf(without, "sessions").length, 2);
+});
+
+// protects: rule 5's one pass, line by line: a line ends at a newline only, a character that two reads split stays whole, and the last line counts without a newline
+// fails_when: a line separator inside a message (U+2028) cuts an event in two, or a character on the read's edge turns into replacement characters
+// no_claim: speed or memory on a long transcript
+test("readLines gives the lines of a file larger than one read", (t) => {
+  const { root } = setup(t);
+  const file = path.join(root, "lines");
+  const lines = [`a${"é".repeat(2 ** 20)}`, "", "one\u2028line", "last"];
+  fs.writeFileSync(file, lines.join("\n"));
+  assert.deepEqual([...readLines(file)], lines);
+});
+
 // --- what it leaves alone, and what stops it -----------------------------------------------------
 
 // protects: AC8: a report with every table changes nothing (no commit, no file in the state dir with its .git, the load dir, the claude home or the playbooks) and does not wait for a state lock that a live process holds
 // fails_when: the report writes a file, refreshes git's index, takes or removes the lock, or waits for it (a command that takes the lock gives up after 45 s with exit 1)
-// no_claim: files outside these dirs; the tables later changes fill
+// no_claim: files outside these dirs; the tables prs and ci
 test("flow report writes nothing and does not wait for the state lock", (t) => {
   const ctx = world(t);
-  ctx.seed({ ...project("P-APP-1", "Search"), ...records(record("app-1-build")) });
+  ctx.seed({ ...project("P-APP-1", "Search"), ...records(record("app-1-build", { sessionId: "s-1" })) });
   ctx.history([["2026-12-23T08:00:00Z", "spawn app-1-build: P-APP-1·APP-1 Search"]]);
+  ctx.transcript("s-1", [call("08:00", "SendMessage", { to: "x", message: "m" }), call("08:01", "PushNotification", { message: "p" }), call("08:02", "Bash", { command: "npm test" })]);
   const load = path.join(ctx.root, "load");
   fs.mkdirSync(load);
   fs.writeFileSync(path.join(load, "2026-12.csv"), "time,load1\n2026-12-23T08:00:00Z,1.00\n");
@@ -296,7 +540,7 @@ test("flow report writes nothing and does not wait for the state lock", (t) => {
   const before = { files: contents(ctx.root), commits: ctx.commits() };
   const lines = ctx.report(WEEK);
   assert.deepEqual(headings(lines), TABLES);
-  assert.equal(rowsOf(lines, "sessions").length, 1);
+  for (const name of ["sessions", "messages", "waits", "tests"]) assert.equal(rowsOf(lines, name).length, 1, name);
   assert.deepEqual(contents(ctx.root), before.files);
   assert.deepEqual(ctx.commits(), before.commits);
   assert.equal(ctx.untracked(), "");
