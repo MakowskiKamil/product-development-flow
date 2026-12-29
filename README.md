@@ -209,6 +209,7 @@ Then edit `~/.product-dev-flow/playbooks/<name>/config.json`: set `repo`, `linea
 | `flow update finish <tag>` | The keeper's own, run from the updated clone: rebuilds every live card and closes the request. |
 | `flow load [<period>]` | Summarizes a period of the machine load log ([Load log](#load-log)); without a period, today. Periods: `today`, `yesterday`, `<n>d`, `YYYY-MM-DD`, `YYYY-MM`, `YYYY-MM-DD..YYYY-MM-DD`. |
 | `flow load sample \| plist \| install` | `sample` appends one line to this month's CSV file of the load log, `plist` prints the LaunchAgent that does so every minute, `install` prints the lines that install it. Nothing is installed for you. |
+| `flow report [<period>] [--only <table>[,<table>…]]` | Prints the raw times of projects and sessions in a period as Markdown tables ([Reports](#reports)); without a period, the last seven days (`7d`). Periods are those of `flow load`. Reads only, without the state lock. |
 | `flow dashboard [--port <n>] [--restart-on-update]` | Serves a page with the whole hierarchy and its statuses on this Mac, by default at `http://localhost:4680` ([Dashboard](#dashboard)). Runs until Ctrl-C. |
 | `flow dashboard --hosted [--port <n>]` | The same page on a host, behind a Google sign-in, showing what a Mac pushes ([Hosting it](#hosting-it)). Refuses to start without its variables. |
 | `flow dashboard push-config <url>` | Sets this Mac up to push to a hosted dashboard: writes `~/.product-dev-flow/dashboard.json` with a new token and prints the token once. Only in a terminal; never over an existing file. |
@@ -358,6 +359,44 @@ peaks (5 highest load1):
 
 **Another interval**: change `SAMPLE_INTERVAL_S` in `lib/load.mjs`, then run the turn-off and install lines again.
 
+## Reports
+
+`flow report` prints what happened in a period as Markdown tables, one row per thing: when each project moved through its phases, when each session started, opened its PR, was done and was archived. The rows are raw. There are no totals, medians or comparisons; what they mean is for you, or a session you give them to, to work out.
+
+```
+$ flow report 2026-12-14..2026-12-20 --only projects,sessions
+# flow report: 2026-12-14 00:00 to 2026-12-20 23:59 local (UTC+01:00)
+
+Generated 2026-12-21 09:10 local. Raw rows only: no totals, medians or comparisons. n/a means the sources hold no value.
+
+## projects
+
+Source: the state dir's history (phase changes, the start of the first project session) and project files.
+Limits: a phase time is when `flow phase` ran, …
+
+| Project | Initiative | Playbook | Started | Spec | Issues | Running | Closed |
+| -- | -- | -- | -- | -- | -- | -- | -- |
+| P-APP-1 Search | I-1 | app | 2026-12-15 09:00 | 2026-12-15 09:04 | 2026-12-15 11:20 | 2026-12-15 11:52 | n/a |
+
+## sessions
+…
+| app-1-build | build | P-APP-1 | APP-1 | opus high | 2026-12-15 11:55 | 2026-12-15 11:57 | #12 2026-12-15 13:40 | 2026-12-15 15:02 | 2026-12-15 15:10 | 2026-12-15 15:15 |
+```
+
+| Table | One row per | Where it comes from |
+| -- | -- | -- |
+| `projects` | Project: when its first session started and when `flow phase` moved it to each phase. Hygiene has no phases and is no row. | The state dir's git history (every `flow` command that changes something is a commit there) and the project files |
+| `sessions` | Session `flow` started, of every role: its start, the first `flow set` of a branch, the last one of a PR, `status=done`, the archive and the keeper's cleanup. | The same history and the session records |
+| `messages`, `waits`, `tests`, `prs`, `ci` | Not filled yet: these five print their heading, `Source:` and `Limits:` lines and `no rows in this period`, whatever happened in it. | |
+
+- Every table states its source and its limits above its rows. `n/a` means the sources hold no value; nothing is estimated.
+- A row is in the period when its time from start to end touches it. A project that is not closed and a session that is not archived reach up to now, so they are in every period after their start.
+- Times are local (`TZ` is honored); the first line names the offset, or both when the clocks changed inside the period. Rows are in the order they started.
+- `--only` prints some of the tables, in the same order.
+- It only reads: it writes no file, does not take the state lock and so never waits for another command, and never calls `claude`.
+- The rows hold project names, session slugs and issue ids. They are printed in your terminal and go nowhere else.
+- A project file that cannot be read gives an `n/a:` line under `Limits:`, and the rest still prints. A missing state dir, a history git cannot read and a broken session record stop the report with exit 1, because rows that are missing would not show.
+
 ## Dashboard
 
 ```sh
@@ -439,9 +478,9 @@ On macOS, optional: from your clone, run `flow dashboard install` (add `--port <
 ```
 bin/flow.mjs            CLI entry: argument parsing, exit codes
 lib/                    state store and lock, ids and names, records, cards, playbooks, spawn,
-                        the load log, the update after a release (keeperUpdate.mjs), LaunchAgent helpers,
-                        the private-terms guard, Claude Code internals
-                        (lib/claudeJobs.mjs is the only reader of ~/.claude)
+                        the load log, flow report, periods, the update after a release
+                        (keeperUpdate.mjs), LaunchAgent helpers, the private-terms guard, Claude Code
+                        internals (lib/claudeJobs.mjs is the only reader of ~/.claude)
 lib/dashboard/          flow dashboard: the snapshot (snapshot.mjs), the servers (server.mjs), the sign-in
                         (auth.mjs), the push to a hosted server (push.mjs), what they share (http.mjs)
                         and the LaunchAgent (agent.mjs)
