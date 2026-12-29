@@ -9,8 +9,9 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { parseHistory, projectRows, sessionRows } from "../lib/report.mjs";
+import { githubRepo, pullRequestOf } from "../lib/reportGithub.mjs";
 import { readLines, testKind } from "../lib/reportTranscripts.mjs";
-import { assertRefusal, gitIn, setup } from "./helpers.mjs";
+import { assertRefusal, gitIn, ROOT, setup } from "./helpers.mjs";
 
 const TABLES = ["projects", "sessions", "messages", "waits", "tests", "prs", "ci"];
 const NOW = "2026-12-29T08:10:00Z"; // 09:10 in Berlin
@@ -18,12 +19,14 @@ const WEEK = "2026-12-22..2026-12-28";
 const PERIODS = "periods: today \\| yesterday \\| <n>d \\| YYYY-MM-DD \\| YYYY-MM \\| YYYY-MM-DD\\.\\.YYYY-MM-DD";
 const USAGE = "usage: flow report \\[<period>\\] \\[--only <table>\\[,<table>…\\]\\]";
 
-// setup() plus a state dir. ctx.history commits subjects under pinned dates, ctx.report
-// runs the command and returns its lines.
+// setup() plus a state dir, an origin on GitHub for the test playbook's repo, and the fake
+// gh. ctx.history commits subjects under pinned dates, ctx.report runs the command and
+// returns its lines.
 function world(t) {
   const ctx = setup(t);
   ctx.init();
-  Object.assign(ctx.env, { FLOW_NOW: NOW, TZ: "Europe/Berlin" });
+  Object.assign(ctx.env, { FLOW_NOW: NOW, TZ: "Europe/Berlin", FLOW_GH: path.join(ROOT, "test", "fixtures", "fake-gh.mjs") });
+  gitIn(ctx.repo, ["remote", "add", "origin", "git@github.com:acme/app.git"]);
   // The detached maintenance git starts after a commit would change files in .git while
   // a test compares them.
   for (const key of ["gc.auto=0", "maintenance.auto=false"]) gitIn(ctx.state, ["config", ...key.split("=")]);
@@ -45,6 +48,29 @@ function world(t) {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, `${sessionId}.jsonl`), events.map((event) => `${typeof event === "string" ? event : JSON.stringify(event)}\n`).join(""));
   };
+  // What the fake gh answers (test/fixtures/fake-gh.mjs).
+  ctx.github = (answers) => {
+    ctx.env.FAKE_GH_ANSWERS = path.join(ctx.root, "gh-answers.json");
+    fs.writeFileSync(ctx.env.FAKE_GH_ANSWERS, JSON.stringify(answers));
+  };
+  // Runs a report and returns the arguments of its gh calls, one string per call.
+  ctx.ghCalls = (...args) => {
+    ctx.env.FAKE_GH_LOG = path.join(ctx.root, "gh.log");
+    fs.rmSync(ctx.env.FAKE_GH_LOG, { force: true });
+    ctx.report(...args);
+    if (!fs.existsSync(ctx.env.FAKE_GH_LOG)) return [];
+    return fs.readFileSync(ctx.env.FAKE_GH_LOG, "utf8").trim().split("\n").map((line) => JSON.parse(line).join(" "));
+  };
+  // Another playbook, with a repo of its own and that repo's origin.
+  ctx.playbook = (name, origin, more = {}) => {
+    const repo = path.join(ctx.root, `repo-${name}`);
+    fs.mkdirSync(repo);
+    gitIn(repo, ["init", "-q"]);
+    if (origin) gitIn(repo, ["remote", "add", "origin", origin]);
+    const config = JSON.parse(fs.readFileSync(path.join(ctx.playbooks, "test", "config.json"), "utf8"));
+    fs.mkdirSync(path.join(ctx.playbooks, name));
+    fs.writeFileSync(path.join(ctx.playbooks, name, "config.json"), JSON.stringify({ ...config, repo, ...more }));
+  };
   return ctx;
 }
 
@@ -61,6 +87,23 @@ const notice = (id, summary) => `<task-notification>\n<task-id>b1</task-id>\n<to
 const project = (id, name, more = {}) => ({ [`projects/${id}/project.json`]: { id, name, initiative: "I-1", phase: "running", playbook: "test", slug: id.toLowerCase(), ...more } });
 const record = (slug, more = {}) => ({ slug, role: "build", project: "P-APP-1", issue: "APP-1", model: "opus", effort: "high", pr: null, status: "running", createdAt: "2026-12-20T07:59:00Z", cleanedAt: null, ...more });
 const records = (...list) => Object.fromEntries(list.map((item) => [`sessions/${item.slug}/record.json`, item]));
+
+// Rows as gh prints them, open and finished unless more says otherwise.
+const pr = (number, headRefName, more = {}) => ({ number, headRefName, state: "OPEN", createdAt: "2026-12-23T08:00:00Z", mergedAt: null, closedAt: null, isCrossRepository: false, ...more });
+const run = (databaseId, headBranch, more = {}) => ({
+  databaseId,
+  headBranch,
+  workflowName: "test",
+  event: "pull_request",
+  headSha: "0123456789abcdef0123456789abcdef01234567",
+  attempt: 1,
+  status: "completed",
+  conclusion: "success",
+  createdAt: "2026-12-23T09:00:00Z",
+  startedAt: "2026-12-23T09:00:05Z",
+  updatedAt: "2026-12-23T09:01:40Z",
+  ...more,
+});
 
 const headings = (lines) => lines.filter((line) => line.startsWith("## ")).map((line) => line.slice(3));
 // The lines of one table's section, its heading left out.
@@ -520,16 +563,194 @@ test("readLines gives the lines of a file larger than one read", (t) => {
   assert.deepEqual([...readLines(file)], lines);
 });
 
+// --- GitHub ---------------------------------------------------------------------------------
+
+// protects: AC7: prs holds one row per pull request that was open in the period, oldest first, with the issue of the session record of that playbook and number, n/a when no record names it; a record that got the number before the pull request was opened (the playbook had another repo then), or has no history entry for it, does not name it; Closed only without a merge
+// fails_when: a record of another playbook or of the playbook's earlier repo gives the issue, a merged pull request prints a Closed time, or one that was closed before the period is a row
+// no_claim: that GitHub answers in this format
+test("flow report prints one row per pull request with its issue", (t) => {
+  const ctx = world(t);
+  ctx.seed(
+    records(
+      record("other-build", { playbook: "other", issue: "OTHER-1", pr: 14 }),
+      record("app-1-build", { playbook: "test", pr: 12 }),
+      record("app-1-review", { playbook: "test", pr: 12 }),
+      record("app-3-build", { playbook: "test", issue: "APP-3", pr: 12 }),
+      record("p-app-1", { playbook: "test", role: "project", issue: null, pr: 13 }),
+      record("app-9-build", { playbook: "test", issue: "APP-9", pr: 12 }),
+      record("app-8-build", { playbook: "test", issue: "APP-8", pr: 12 }),
+    ),
+  );
+  ctx.history([
+    ["2026-12-20T07:59:59Z", "set app-9-build: pr=12"],
+    ["2026-12-20T07:00:00Z", "set app-1-build: pr=10"],
+    ["2026-12-20T08:00:00Z", "set app-1-build: pr=12"],
+    ["2026-12-20T08:00:01Z", "set app-1-review: pr=12"],
+    ["2026-12-20T08:00:02Z", "set app-3-build: branch=dev/app-1 pr=12"],
+    ["2026-12-23T08:00:00Z", "set p-app-1: pr=13"],
+    ["2026-12-23T08:00:00Z", "set other-build: pr=14"],
+  ]);
+  ctx.github({
+    "pr acme/app": [
+      pr(15, "dev/after", { createdAt: "2026-12-28T23:00:00Z" }),
+      pr(14, "dev/app-2", { state: "CLOSED", closedAt: "2026-12-24T10:00:00Z" }),
+      pr(13, "release"),
+      pr(12, "dev/app-1", { state: "MERGED", createdAt: "2026-12-20T08:00:00Z", mergedAt: "2026-12-22T09:30:00Z", closedAt: "2026-12-22T09:30:00Z" }),
+      pr(11, "dev/before", { state: "MERGED", createdAt: "2026-12-20T08:00:00Z", mergedAt: "2026-12-21T22:59:59Z", closedAt: "2026-12-21T22:59:59Z" }),
+    ],
+  });
+  const lines = ctx.report(WEEK, "--only", "prs");
+  assert.ok(lines.includes("| Playbook | PR | Issue | Head branch | State | Opened | Merged | Closed |"), lines.join("\n"));
+  assert.deepEqual(rowsOf(lines, "prs"), [
+    ["test", "#12", "APP-1, APP-3", "dev/app-1", "MERGED", "2026-12-20 09:00", "2026-12-22 10:30", "n/a"],
+    ["test", "#13", "n/a", "release", "OPEN", "2026-12-23 09:00", "n/a", "n/a"],
+    ["test", "#14", "n/a", "dev/app-2", "CLOSED", "2026-12-23 09:00", "n/a", "2026-12-24 11:00"],
+  ]);
+});
+
+// protects: AC7: ci holds one row per run whose span touches the period, with the pull request that was open on its branch; a run on the base branch has none; a run in progress has n/a for Ended, Seconds and Conclusion
+// fails_when: a running run prints its last change as its end, a run outside the period that GitHub listed for the wider dates is a row, or Seconds counts from Created
+// no_claim: that updatedAt is the moment the run ended
+test("flow report prints one row per workflow run with its pull request", (t) => {
+  const ctx = world(t);
+  ctx.github({
+    "pr acme/app": [pr(12, "dev/app-1")],
+    "run acme/app": [
+      run(9005, "dev/app-1", { createdAt: "2026-12-28T23:00:00Z", startedAt: "2026-12-28T23:00:00Z", updatedAt: "2026-12-28T23:01:00Z" }),
+      run(9004, "dev/app-1", { status: "in_progress", conclusion: "", createdAt: "2026-12-24T09:00:00Z", startedAt: "2026-12-24T09:00:00Z", updatedAt: "2026-12-24T09:00:30Z" }),
+      run(9003, "main", { event: "push", attempt: 2, conclusion: "failure" }),
+      run(9002, "dev/app-1"),
+      run(9001, "dev/app-1", { createdAt: "2026-12-21T22:00:00Z", startedAt: "2026-12-21T22:00:00Z", updatedAt: "2026-12-21T22:59:59Z" }),
+    ],
+  });
+  const lines = ctx.report(WEEK, "--only", "ci");
+  assert.ok(lines.includes("| Playbook | Run | Workflow | Event | Head branch | PR | Sha | Attempt | Created | Started | Ended | Seconds | Conclusion |"), lines.join("\n"));
+  assert.deepEqual(rowsOf(lines, "ci"), [
+    ["test", "9002", "test", "pull_request", "dev/app-1", "#12", "0123456", "1", "2026-12-23 10:00", "2026-12-23 10:00", "2026-12-23 10:01", "95", "success"],
+    ["test", "9003", "test", "push", "main", "n/a", "0123456", "2", "2026-12-23 10:00", "2026-12-23 10:00", "2026-12-23 10:01", "95", "failure"],
+    ["test", "9004", "test", "pull_request", "dev/app-1", "#12", "0123456", "1", "2026-12-24 10:00", "2026-12-24 10:00", "n/a", "n/a", "n/a"],
+  ]);
+});
+
+// protects: rule 8: the two listings are the only gh calls, one per repo and table, none for a report without these tables, and runs are asked for from the day before the period to the day after it, never from before 1970, for which GitHub lists no run at all
+// fails_when: a report without prs and ci waits for GitHub, two playbooks of one repo ask twice, both tables ask for the pull requests again, or a call reads checks
+// no_claim: the 60-second time-out
+test("flow report asks GitHub once per repo and table", (t) => {
+  const ctx = world(t);
+  const prs = "pr list -R acme/app --limit 1000 --state all --json number,state,createdAt,mergedAt,closedAt,headRefName,isCrossRepository";
+  const runs = "run list -R acme/app --limit 1000 --created 2026-12-21..2026-12-29 --json databaseId,workflowName,event,headBranch,headSha,attempt,status,conclusion,createdAt,startedAt,updatedAt";
+  assert.deepEqual(ctx.ghCalls(WEEK, "--only", "projects,sessions,messages,waits,tests"), []);
+  assert.deepEqual(ctx.ghCalls(WEEK, "--only", "prs"), [prs]);
+  assert.ok(ctx.ghCalls("99999d", "--only", "ci").some((call) => call.includes(" --created 1970-01-02..2026-12-30 ")));
+  ctx.playbook("twin", "https://github.com/acme/app");
+  ctx.github({ "pr acme/app": [pr(12, "dev/app-1")] });
+  assert.deepEqual(ctx.ghCalls(WEEK).sort(), [prs, runs]);
+  assert.deepEqual(rowsOf(ctx.report(WEEK), "prs").map((row) => row.slice(0, 2)), [["test", "#12"], ["twin", "#12"]]);
+});
+
+// protects: AC7 and rule 2: what GitHub does not give is said under Limits, per playbook, while the other playbooks' rows and the other tables print with exit 0: a gh that fails (the first line of its error), an answer that is not JSON, no gh at all, an origin that is not on GitHub, no origin, a config that is not JSON; a template is skipped without a word
+// fails_when: one failing repo hides another's rows or stops the report, a failure looks like a period without rows, or the note prints the origin's address with its token
+// no_claim: which errors the real gh gives
+test("flow report says which repo gave no pull requests or runs", (t) => {
+  const ctx = world(t);
+  ctx.seed(records(record("app-1-build")));
+  ctx.playbook("a-forge", "https://user:SECRET-token@git.example.com/acme/app.git");
+  ctx.playbook("b-local", null);
+  ctx.playbook("c-template", "git@github.com:acme/template.git", { template: true });
+  ctx.playbook("d-broken", "git@github.com:acme/broken.git");
+  fs.writeFileSync(path.join(ctx.playbooks, "d-broken", "config.json"), "{ half");
+  ctx.playbook("e-denied", "git@github.com:acme/denied.git");
+  ctx.playbook("f-html", "git@github.com:acme/html.git");
+  ctx.github({
+    "pr acme/app": [pr(12, "dev/app-1")],
+    "run acme/app": [run(9001, "dev/app-1")],
+    "pr acme/denied": "HTTP 401: Bad credentials\nTry: gh auth login",
+    "run acme/denied": "HTTP 403: Forbidden",
+    "pr acme/html": { text: "<html>" },
+  });
+  const lines = ctx.report(WEEK);
+  const notes = (name) => sectionOf(lines, name).filter((line) => /^(n\/a:|playbook)/.test(line));
+  const repos = [
+    "n/a: playbook a-forge: origin is not a GitHub repo",
+    "n/a: playbook b-local: origin is not a GitHub repo",
+    `n/a: playbook d-broken: ${path.join(ctx.playbooks, "d-broken", "config.json")} is not valid JSON`,
+  ];
+  const pullRequests = ["n/a: playbook e-denied: gh pr list: HTTP 401: Bad credentials", "n/a: playbook f-html: gh pr list: the answer is not valid JSON"];
+  const withoutReason = (list) => list.map((line) => line.replace(/(is not valid JSON) \(.*\)$/, "$1"));
+  assert.deepEqual(withoutReason(notes("prs")), [...repos, ...pullRequests]);
+  assert.deepEqual(withoutReason(notes("ci")), [...repos, "n/a: playbook e-denied: gh run list: HTTP 403: Forbidden", ...pullRequests]);
+  for (const name of ["sessions", "prs", "ci"]) assert.equal(rowsOf(lines, name).length, 1, name);
+  assert.doesNotMatch(lines.join("\n"), /SECRET|template/);
+
+  ctx.env.FLOW_GH = path.join(ctx.root, "nowhere");
+  assert.match(sectionOf(ctx.report(WEEK, "--only", "prs"), "prs").join("\n"), /\nn\/a: playbook test: gh pr list: .*nowhere ENOENT\n/);
+});
+
+// protects: AC7: a listing that returns its limit of 1000 rows says so under Limits, in ci also for the pull requests its PR column is matched from
+// fails_when: rows that GitHub held back are missing without a word, or 999 rows count as cut
+// no_claim: which rows GitHub leaves out
+test("flow report says when a listing was cut", (t) => {
+  const ctx = world(t);
+  const many = (count, row) => Array.from({ length: count }, (_, index) => row(index + 1, "dev/app-1"));
+  ctx.github({ "pr acme/app": many(1000, pr), "run acme/app": many(999, run) });
+  const cut = "playbook test: gh pr list: the listing was cut at 1000 rows";
+  const lines = ctx.report(WEEK, "--only", "prs,ci");
+  for (const name of ["prs", "ci"]) assert.deepEqual(sectionOf(lines, name).filter((line) => line.includes("was cut")), [cut], name);
+  assert.equal(rowsOf(lines, "prs").length, 1000);
+  assert.equal(rowsOf(lines, "ci").length, 999);
+});
+
+// protects: rule 8's PR-to-run match: same repo, same head branch, open when the run was created (both ends included); a fork's pull request only takes the runs a pull request started; several that fit give none
+// fails_when: a pull request of another repo, opened later or closed earlier is named, a push to main is given to a fork's main, or one of two is picked
+// no_claim: a pull request that was closed and opened again in between
+test("a run belongs to the pull request that was open on its branch", () => {
+  const open = { playbook: "app", number: 1, branch: "dev", opened: 100, closed: undefined };
+  const push = { playbook: "app", branch: "dev", event: "push", created: 200 };
+  const match = (run, ...prs) => pullRequestOf(run, prs)?.number;
+  assert.equal(match(push, open), 1);
+  assert.equal(match(push, { ...open, branch: "other" }), undefined);
+  assert.equal(match(push, { ...open, playbook: "web" }), undefined);
+  assert.equal(match(push, { ...open, opened: 200, closed: 200 }), 1);
+  assert.equal(match(push, { ...open, opened: 201 }), undefined);
+  assert.equal(match(push, { ...open, closed: 199 }), undefined);
+  assert.equal(match(push, { ...open, closed: 150 }, { ...open, number: 2, opened: 160 }), 2);
+  assert.equal(match(push, open, { ...open, number: 2 }), undefined);
+  const fork = { ...open, branch: "main", fork: true };
+  assert.equal(match({ ...push, branch: "main" }, fork), undefined);
+  assert.equal(match({ ...push, branch: "main", event: "pull_request" }, fork), 1);
+});
+
+// protects: rule 8: the repo's name is read from every form of a github.com remote, and from no other host
+// fails_when: a clone over SSH or with a token in its address counts as not on GitHub, or a host that only contains "github.com" counts as GitHub
+// no_claim: a host alias from ~/.ssh/config, which reads as another host
+test("githubRepo reads the name from a remote's address", () => {
+  const addresses = [
+    "git@github.com:acme/my.app.git",
+    "github.com:acme/my.app",
+    "https://github.com/acme/my.app.git\n",
+    "https://github.com/acme/my.app/",
+    "https://user:token@github.com/acme/my.app.git",
+    "https://www.github.com/acme/my.app",
+    "ssh://git@github.com/acme/my.app.git",
+    "ssh://git@ssh.github.com:443/acme/my.app.git",
+    "git://GitHub.com/acme/my.app.git",
+  ];
+  for (const address of addresses) assert.equal(githubRepo(address), "acme/my.app", address);
+  const others = ["", "/srv/git/app.git", "../github.com/acme/app", "https://gitlab.com/acme/app.git", "https://notgithub.com/acme/app", "https://github.com.example.com/acme/app", "https://example.com/github.com/acme/app", "git@example.com:github.com/acme", "https://github.com/acme"];
+  for (const address of others) assert.equal(githubRepo(address), undefined, address);
+});
+
 // --- what it leaves alone, and what stops it -----------------------------------------------------
 
 // protects: AC8: a report with every table changes nothing (no commit, no file in the state dir with its .git, the load dir, the claude home or the playbooks) and does not wait for a state lock that a live process holds
 // fails_when: the report writes a file, refreshes git's index, takes or removes the lock, or waits for it (a command that takes the lock gives up after 45 s with exit 1)
-// no_claim: files outside these dirs; the tables prs and ci
+// no_claim: files outside these dirs; what the real gh writes in its own dirs
 test("flow report writes nothing and does not wait for the state lock", (t) => {
   const ctx = world(t);
   ctx.seed({ ...project("P-APP-1", "Search"), ...records(record("app-1-build", { sessionId: "s-1" })) });
   ctx.history([["2026-12-23T08:00:00Z", "spawn app-1-build: P-APP-1·APP-1 Search"]]);
   ctx.transcript("s-1", [call("08:00", "SendMessage", { to: "x", message: "m" }), call("08:01", "PushNotification", { message: "p" }), call("08:02", "Bash", { command: "npm test" })]);
+  ctx.github({ "pr acme/app": [pr(12, "dev/app-1")], "run acme/app": [run(9001, "dev/app-1")] });
   const load = path.join(ctx.root, "load");
   fs.mkdirSync(load);
   fs.writeFileSync(path.join(load, "2026-12.csv"), "time,load1\n2026-12-23T08:00:00Z,1.00\n");
@@ -540,7 +761,7 @@ test("flow report writes nothing and does not wait for the state lock", (t) => {
   const before = { files: contents(ctx.root), commits: ctx.commits() };
   const lines = ctx.report(WEEK);
   assert.deepEqual(headings(lines), TABLES);
-  for (const name of ["sessions", "messages", "waits", "tests"]) assert.equal(rowsOf(lines, name).length, 1, name);
+  for (const name of TABLES) assert.equal(rowsOf(lines, name).length, 1, name);
   assert.deepEqual(contents(ctx.root), before.files);
   assert.deepEqual(ctx.commits(), before.commits);
   assert.equal(ctx.untracked(), "");
