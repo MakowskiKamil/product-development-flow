@@ -648,7 +648,7 @@ test("flow report asks GitHub once per repo and table", (t) => {
   assert.deepEqual(rowsOf(ctx.report(WEEK), "prs").map((row) => row.slice(0, 2)), [["test", "#12"], ["twin", "#12"]]);
 });
 
-// protects: AC7 and rule 2: what GitHub does not give is said under Limits, per playbook, while the other playbooks' rows and the other tables print with exit 0: a gh that fails (the first line of its error), an answer that is not JSON, no gh at all, an origin that is not on GitHub, no origin, a config that is not JSON; a template is skipped without a word
+// protects: AC7 and rule 2: what GitHub does not give is said under Limits, per playbook, while the other playbooks' rows and the other tables print with exit 0: a gh that fails (the first line of its error), an answer that is not JSON or not a list, no gh at all, an origin that is not on GitHub, no origin, a config that is not JSON; a template is skipped without a word
 // fails_when: one failing repo hides another's rows or stops the report, a failure looks like a period without rows, or the note prints the origin's address with its token
 // no_claim: which errors the real gh gives
 test("flow report says which repo gave no pull requests or runs", (t) => {
@@ -667,6 +667,7 @@ test("flow report says which repo gave no pull requests or runs", (t) => {
     "pr acme/denied": "HTTP 401: Bad credentials\nTry: gh auth login",
     "run acme/denied": "HTTP 403: Forbidden",
     "pr acme/html": { text: "<html>" },
+    "run acme/html": { text: "{}" },
   });
   const lines = ctx.report(WEEK);
   const notes = (name) => sectionOf(lines, name).filter((line) => /^(n\/a:|playbook)/.test(line));
@@ -678,7 +679,7 @@ test("flow report says which repo gave no pull requests or runs", (t) => {
   const pullRequests = ["n/a: playbook e-denied: gh pr list: HTTP 401: Bad credentials", "n/a: playbook f-html: gh pr list: the answer is not valid JSON"];
   const withoutReason = (list) => list.map((line) => line.replace(/(is not valid JSON) \(.*\)$/, "$1"));
   assert.deepEqual(withoutReason(notes("prs")), [...repos, ...pullRequests]);
-  assert.deepEqual(withoutReason(notes("ci")), [...repos, "n/a: playbook e-denied: gh run list: HTTP 403: Forbidden", ...pullRequests]);
+  assert.deepEqual(withoutReason(notes("ci")), [...repos, "n/a: playbook e-denied: gh run list: HTTP 403: Forbidden", "n/a: playbook f-html: gh run list: the answer is not a list", ...pullRequests]);
   for (const name of ["sessions", "prs", "ci"]) assert.equal(rowsOf(lines, name).length, 1, name);
   assert.doesNotMatch(lines.join("\n"), /SECRET|template/);
 
