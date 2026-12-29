@@ -12,6 +12,7 @@ import { COORDINATOR_ROLES, ISSUE_ROLES } from "../lib/ids.mjs";
 import { install as loadInstall, plist as loadPlist, sample as loadSample, summary as loadSummary } from "../lib/load.mjs";
 import { PHASES, addNote, movePhase, storePlan } from "../lib/plan.mjs";
 import { checkInitPlaybook, scaffoldPlaybook } from "../lib/playbook.mjs";
+import { USAGE as REPORT_USAGE, report } from "../lib/report.mjs";
 import { spawn } from "../lib/spawn.mjs";
 import { initState } from "../lib/state.mjs";
 import { treeLines } from "../lib/tree.mjs";
@@ -30,6 +31,7 @@ const COMMANDS = {
   archive: { usage: "flow archive <slug>", run: archiveCommand },
   archiver: { usage: "flow archiver [<name>]", run: archiverCommand },
   load: { usage: "flow load [<period>] | flow load sample | flow load plist | flow load install", run: loadCommand },
+  report: { usage: REPORT_USAGE, run: reportCommand },
   dashboard: { usage: "flow dashboard [--port <n>] [--restart-on-update] | flow dashboard --hosted [--port <n>] | flow dashboard snapshot | flow dashboard push-config <url> | flow dashboard plist [--port <n>] | flow dashboard install [--port <n>]", run: dashboardCommand },
 };
 
@@ -196,6 +198,13 @@ function loadSampleCommand() {
     process.stderr.write(`${formatError("load sample", error)}\n`);
     process.exitCode = 1;
   }
+}
+
+function reportCommand(argv) {
+  const { values, positionals } = parse(argv, { only: { type: "string" } }, REPORT_USAGE);
+  const [period, ...rest] = positionals;
+  if (rest.length) fail(`unexpected argument ${JSON.stringify(rest[0])}`, `usage: ${REPORT_USAGE}`);
+  console.log(report(period, { only: values.only }));
 }
 
 const DASHBOARD_OPTIONS = { port: { type: "string" }, "restart-on-update": { type: "boolean" }, hosted: { type: "boolean" } };
