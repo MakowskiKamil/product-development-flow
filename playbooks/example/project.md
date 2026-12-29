@@ -41,4 +41,26 @@ Defaults come from `config.json`. Raise a session's model or effort in the plan 
        gh release view <tag> --json tagName,isDraft,url --jq '"\(.tagName) draft=\(.isDraft) \(.url)"'
      ```
 
+- **Update after the release** (optional, only for a playbook whose `repo` is the clone `flow` itself runs from; the maintainer writes `yes` in place of the `<…>` here, and until then this playbook names no update request and sessions make none). Update request: `<yes, if this repo is that clone>`. The keeper pulls that clone to the release commit and rebuilds the cards, when the owner turned that on (`flow update on`).
+  1. **Request,** after the release is published and read back, with the `<sha>` and `<tag>` of the release notes: `flow update request <project> --commit <sha> --tag <tag>`. It prints `update <tag>: requested`.
+  2. **Two refusals are the owner's:** `keeper update is off` (the owner pulls and runs `flow refresh all`), and `release <tag> changes the keeper: …` (the owner previews the new keeper and pulls; then make the request again, and the keeper rebuilds the cards). `commit <sha> is unknown`: `git fetch origin` in your worktree, then the request again.
+  3. **Wait:** save this once as `$CLAUDE_JOB_DIR/tmp/update-wait.sh` and start it with `bash $CLAUDE_JOB_DIR/tmp/update-wait.sh <tag>` with `run_in_background`. It reads the status every 60 seconds, at most 20 times (four keeper runs), and ends at `done`.
+
+     ```bash
+     #!/bin/bash
+     # update-wait.sh <tag> [polls]: waits until the keeper has done the update, one poll
+     # every 60 s, at most <polls> (default 20). Prints "wait ended <the status line>".
+     tag="$1"
+     polls="${2:-20}"
+     for i in $(seq 1 "$polls"); do
+       sleep 60
+       out=$(flow update status "$tag" 2>&1)
+       line="${out%%$'\n'*}"
+       case "$line" in "$tag: done "*) break ;; esac
+     done
+     echo "wait ended $line"
+     ```
+
+  4. **Done:** `flow update status <tag>` prints the names under `tell:`; send each `Card updated: <one line>`.
+  5. **Not done after 20 polls:** push `<push path>: update waiting: <reason>` and ask the owner, who can still pull and run `flow refresh all` by hand.
 - The merge of the release record or docs PR ends the release: do not wait for the run on the branch it merged into, unless this playbook names a run that merge must still pass.

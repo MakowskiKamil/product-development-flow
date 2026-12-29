@@ -89,3 +89,4 @@ Anything that is not true for your repo. Go through this list in your private co
      ```
 
    - **The release run** (item 5), if you use it: in `project.md`, the copied wait script's call to replace is then `gh pr checks`, not `gh run list`.
+9. **Update after the release (optional).** Only when this playbook's `repo` is your clone of `flow` itself: write `yes` in place of the `<…>` in `project.md` under "Merge and release", "Update after the release", and turn the update on with `flow update on`. Project sessions then ask the keeper to pull that clone after each release. For any other repo delete that item; `flow update request` refuses there.
