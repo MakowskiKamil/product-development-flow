@@ -393,8 +393,8 @@ test("flow report prints one row per wait on the owner", (t) => {
   assert.deepEqual(rowsOf(ctx.report("today", "--only", "waits"), "waits"), stillOpen);
 });
 
-// protects: AC6 and the plan review's addition 1: a command is a test run of the first kind in the list whose runner stands where a command starts, after &&, ||, ;, | or a line break and after NAME=value, npx, time, exec or a path
-// fails_when: a runner's name in an argument, a file name or another tool's name counts, or one of the listed forms does not
+// protects: AC6 and the plan review's addition 1: a command is a test run of the first kind in the list whose runner stands where a command starts, after &&, ||, ;, | or a line break and after (, {, NAME=value, npx, time, exec or a path; the lines of a heredoc's body are no commands, what stands around them is
+// fails_when: a runner's name in an argument, a file name, a heredoc or another tool's name counts, one of the listed forms does not, or a << that opens no heredoc hides the lines after it
 // no_claim: a suite inside a script file, or a runner behind another word (timeout 60, npx --yes)
 test("testKind finds the runner a command starts", () => {
   const kinds = {
@@ -403,10 +403,12 @@ test("testKind finds the runner a command starts", () => {
     jest: ["exec jest --ci"],
     mocha: ["true || mocha test/"],
     "node-test": ["node --test", "node --import ./setup.mjs --test test/x.test.mjs", "/opt/bin/node --test x"],
-    "npm-script": ["npm test", "cd web && npm test", "npm --prefix web test", "npm --prefix web run test:unit", "npm run e2e", "echo start\nnpm run check-tests"],
+    "npm-script": ["npm test", "cd web && npm test", "npm --prefix web test", "npm --prefix web run test:unit", "npm run e2e", "echo start\nnpm run check-tests", "(npm test) > log 2>&1", "(time npm test)", "{ npm test; } | tail -5"],
   };
+  kinds.vitest.push("(CI=1 npx vitest run)", "cat > x.txt <<EOF\nnpm test\nEOF\nnpx vitest", "cat <<'A' <<B > x && vitest\nnpm test\nA\nnpm test\nB", "cat <<<word\nvitest", "echo $((1<<2))\nvitest");
   for (const [kind, commands] of Object.entries(kinds)) for (const command of commands) assert.equal(testKind(command), kind, command);
-  const none = ["node --test-reporter=spec x.mjs", "npm run build", "cat test/x.mjs", "git commit -m \"fix vitest\"", "grep -r \"npm test\" .", "npx playwright install", "jest-worker", "vitest.config.ts", "npm install jest", "node x.mjs", ""];
+  const none = ["node --test-reporter=spec x.mjs", "npm run build", "cat test/x.mjs", "git commit -m \"fix vitest\"", "grep -r \"npm test\" .", "npx playwright install", "jest-worker", "vitest.config.ts", "npm install jest", "node x.mjs", "",
+    "cat > x.sh <<EOF\nnpx playwright test\nEOF", "cat > x.sh << 'EOF'\nnpm test\n\tEOF\nnpm test\nEOF\nchmod +x x.sh", "cat <<-\"END\"\n\tnpm test\n\tEND", "git commit -m \"$(cat <<'EOF'\nnpm test\nEOF\n)\""];
   for (const command of none) assert.equal(testKind(command), undefined, command);
 });
 
