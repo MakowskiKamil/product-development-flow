@@ -9,6 +9,7 @@ import { parseArgs } from "node:util";
 import { refreshCards } from "../lib/cards.mjs";
 import { FlowError, fail, formatError } from "../lib/fail.mjs";
 import { COORDINATOR_ROLES, ISSUE_ROLES } from "../lib/ids.mjs";
+import { finishUpdate, requestStatus, requestUpdate, setKeeperUpdate, statusLine, updateStatus } from "../lib/keeperUpdate.mjs";
 import { install as loadInstall, plist as loadPlist, sample as loadSample, summary as loadSummary } from "../lib/load.mjs";
 import { PHASES, addNote, movePhase, storePlan } from "../lib/plan.mjs";
 import { checkInitPlaybook, scaffoldPlaybook } from "../lib/playbook.mjs";
@@ -29,6 +30,7 @@ const COMMANDS = {
   set: { usage: "flow set <slug> pr=<n> | branch=<b> | status=done", run: setCommand },
   archive: { usage: "flow archive <slug>", run: archiveCommand },
   archiver: { usage: "flow archiver [<name>]", run: archiverCommand },
+  update: { usage: "flow update on | off | request <P-id> --commit <sha> --tag <tag> | status [<tag>] | finish <tag>", run: updateCommand },
   load: { usage: "flow load [<period>] | flow load sample | flow load plist | flow load install", run: loadCommand },
   dashboard: { usage: "flow dashboard [--port <n>] [--restart-on-update] | flow dashboard --hosted [--port <n>] | flow dashboard snapshot | flow dashboard push-config <url> | flow dashboard plist [--port <n>] | flow dashboard install [--port <n>]", run: dashboardCommand },
 };
@@ -314,6 +316,43 @@ function refreshCommand(argv) {
   const result = refreshCards(target);
   console.log(`rebuilt ${result.rebuilt} card(s) for ${result.target}, ${result.tell.length} changed`);
   printTell(result.tell);
+}
+
+// Which arguments each word of flow update takes: [fewest, most].
+const UPDATE_WORDS = { on: [0, 0], off: [0, 0], request: [1, 1], status: [0, 1], finish: [1, 1] };
+
+function updateCommand(argv) {
+  const usage = COMMANDS.update.usage;
+  const { values, positionals } = parse(argv, { commit: { type: "string" }, tag: { type: "string" } }, usage);
+  const [word, ...rest] = positionals;
+  if (!Object.hasOwn(UPDATE_WORDS, word ?? "")) fail(word === undefined ? "no update command given" : `unknown update command ${JSON.stringify(word)}`, `usage: ${usage}`);
+  const [fewest, most] = UPDATE_WORDS[word];
+  if (rest.length > most) fail(`unexpected argument ${JSON.stringify(rest[most])}`, `usage: ${usage}`);
+  if (rest.length < fewest) fail(`flow update ${word} needs ${word === "request" ? "a project" : "a tag"}`, `usage: ${usage}`);
+  for (const option of ["commit", "tag"]) {
+    if (word === "request" && values[option] === undefined) fail(`flow update request needs --${option}`, `usage: ${usage}`);
+    if (word !== "request" && values[option] !== undefined) fail(`--${option} is not an option of flow update ${word}`, `usage: ${usage}`);
+  }
+  if (word === "on" || word === "off") {
+    setKeeperUpdate(word === "on");
+    console.log(`keeper update: ${word}`);
+  } else if (word === "request") {
+    const { request, existed } = requestUpdate(rest[0], values);
+    if (existed) printUpdate(request);
+    else console.log(`update ${request.tag}: requested`);
+  } else if (word === "finish") {
+    printUpdate(finishUpdate(rest[0]));
+  } else if (rest.length) {
+    printUpdate(requestStatus(rest[0]));
+  } else {
+    const { on, requests } = updateStatus();
+    console.log([`keeper update: ${on ? "on" : "off"}`, ...requests.map(statusLine)].join("\n"));
+  }
+}
+
+function printUpdate(request) {
+  console.log(statusLine(request));
+  if (request.status === "done") printTell(request.tell);
 }
 
 function main(argv) {

@@ -28,12 +28,15 @@
 //     deleted by a later run once origin/<base> contains it and -d accepts it.
 //   - an archived parent with open children is logged once as ORPHAN.
 // Sessions without a record (started by hand) get the old rules only: never cleaned.
+// Last, and only when the owner turned it on (flow update on): one requested update of
+// the clone this file sits in, after a release (see "the update after a release").
 //
 // --dry-run prints the decisions without acting (no claude stop/rm/resume, no pin or
 // record writes, no git fetch). --install [--replace <label>] prints the LaunchAgent
 // install commands (with --replace: the switch away from that older LaunchAgent);
 // --plist prints the rendered LaunchAgent plist. Neither installs anything.
 
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -58,10 +61,11 @@ import {
 } from "../lib/claudeJobs.mjs";
 import { render } from "../lib/cards.mjs";
 import { FlowError } from "../lib/fail.mjs";
+import { CLONE, isAncestor, isThisClone, keeperFilesChanged, keeperUpdateOn, readRequests, setWaiting, shownKeeperFiles } from "../lib/keeperUpdate.mjs";
 import { absoluteBin, onPath, quote, refuseWorktreeCheckout, xmlEscape } from "../lib/launchd.mjs";
 import { loadPlaybook } from "../lib/playbook.mjs";
 import { recordPath } from "../lib/records.mjs";
-import { git, now, readJson, stateDir, transact } from "../lib/state.mjs";
+import { acquireLock, git, now, readJson, stateDir, transact } from "../lib/state.mjs";
 
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LABEL = "com.product-dev-flow.keeper";
@@ -407,8 +411,8 @@ function changedBeforeForce(worktreePath) {
 // every file of node_modules one by one, far past Node's default 1 MiB, and under load
 // that listing can take longer than git's 30 s; either way the read would fail.
 const STATUS_MAX_BUFFER = 64 * 1024 * 1024;
-function readStatus(worktreePath) {
-  const raw = git(worktreePath, ["status", "--porcelain", "-z", "--untracked-files=all"], { allowFail: true, maxBuffer: STATUS_MAX_BUFFER, timeoutMs: RM_TIMEOUT_MS });
+function readStatus(worktreePath, untracked = "all") {
+  const raw = git(worktreePath, ["status", "--porcelain", "-z", `--untracked-files=${untracked}`], { allowFail: true, maxBuffer: STATUS_MAX_BUFFER, timeoutMs: RM_TIMEOUT_MS });
   if (raw === null) return null;
   const fields = raw.split("\0");
   if (fields.at(-1) === "") fields.pop();
@@ -754,6 +758,167 @@ function alertOrphans(records) {
   }
 }
 
+// --- the update after a release ------------------------------------------------------
+
+// flow update request (lib/keeperUpdate.mjs) leaves a request file with a release commit
+// and its tag. This step pulls the clone the keeper runs from to exactly that commit and
+// has the updated clone rebuild the cards. One request per run, the oldest first. It
+// never goes to another commit than the request's, never merges or rebases, never moves
+// backwards and uses no remote but origin.
+const UPDATE_LOCK_WAIT_MS = 5_000;
+// flow is bounded by its own timeouts (45 s for the lock, 30 s per git command); this
+// one only keeps a broken new version from holding the keeper forever.
+const FINISH_TIMEOUT_MS = 180_000;
+
+const short = (sha) => sha.slice(0, 7);
+
+// git's own first line, without the "git … failed in …: " lib/state.mjs puts before it.
+function gitReason(error, args) {
+  const prefix = `git ${args.join(" ")} failed in ${CLONE}: `;
+  const message = String(error.message);
+  return firstLine(message.startsWith(prefix) ? message.slice(prefix.length) : message);
+}
+
+function updateClone() {
+  if (!keeperUpdateOn()) return;
+  const request = readRequests().find((candidate) => candidate.status === "pending");
+  if (!request || !withinBudget()) return;
+  let reason;
+  try {
+    reason = runUpdate(request);
+  } catch (error) {
+    reason = firstLine(error.message);
+  }
+  if (!reason) return;
+  // Logged once, not every 5 minutes: the request keeps the reason, and the line is
+  // printed again only when the reason changes. A dry run writes nothing, so it prints
+  // the line every time.
+  if (!DRY_RUN && request.waiting === reason) return;
+  log(`update ${request.tag}: waiting: ${reason}`);
+  if (DRY_RUN) return;
+  try {
+    setWaiting(request, reason);
+  } catch (error) {
+    log(`update ${request.tag}: request not updated (${firstLine(error.message)}); retried next run`);
+  }
+}
+
+// Returns why the update waits, or null once it is done (or, in a dry run, described).
+function runUpdate({ tag, commit, playbook }) {
+  let config;
+  try {
+    config = loadPlaybook(playbook);
+  } catch (error) {
+    return `playbook ${playbook}: ${firstLine(error.message)}`;
+  }
+  if (!isThisClone(config.repo)) return "not this clone";
+  if (notAWorktree(CLONE) === null) return `${CLONE} is a session worktree`; // null: it is a linked worktree
+  const base = config.baseBranch;
+  if (!base) return `playbook ${playbook}: no baseBranch`;
+  const notQuiet = cloneNotQuiet(base);
+  if (notQuiet) return notQuiet;
+  if (DRY_RUN) {
+    log(`update ${tag}: would fetch origin ${base}, check the tag on origin and pull to ${short(commit)}, then rebuild the cards`);
+    return null;
+  }
+
+  const fetch = fetchBase(CLONE, base, new Map());
+  if (fetch.error) return `git fetch origin ${base} failed: ${fetch.error}`;
+  const tagged = tagOnOrigin(tag);
+  if (tagged.error) return tagged.error;
+  if (tagged.commit !== commit) return `tag ${tag} points at ${short(tagged.commit)}, not ${short(commit)}`;
+  if (!isAncestor(commit, `refs/remotes/origin/${base}`)) return `commit ${short(commit)} is not on origin/${base}`;
+  let pulled = null;
+  if (!isAncestor(commit, "HEAD")) {
+    if (!isAncestor("HEAD", commit)) return `${CLONE} has commits the release lacks`;
+    const files = keeperFilesChanged(commit);
+    if (files.length > 0) return `changes the keeper: ${shownKeeperFiles(files)}; the owner previews and pulls`;
+    const pull = pullTo(commit, base);
+    if (pull.error) return pull.error;
+    pulled = `pulled ${short(pull.from)}..${short(commit)}`;
+  }
+
+  const finish = finishInClone(tag);
+  if (finish.error) {
+    // The clone moved, so the log says from where even though the update is not done.
+    if (pulled) log(`update ${tag}: ${pulled}`);
+    return `refresh failed: ${finish.error}`;
+  }
+  log(`update ${tag}: ${pulled ?? `already at ${short(commit)}`}; refreshed, ${finish.changed} card(s) changed${finish.changed > 0 ? `; flow update status ${tag} lists them` : ""}`);
+  return null;
+}
+
+// Why the clone is not ready to be pulled: it must be on the base branch, with no
+// changed tracked file. null when it is ready.
+function cloneNotQuiet(base) {
+  const branch = git(CLONE, ["branch", "--show-current"]).trim();
+  if (branch !== base) return `on branch ${branch || "(none, detached HEAD)"}, not ${base}`;
+  const entries = readStatus(CLONE, "no");
+  if (entries === null) return `git status failed in ${CLONE}`;
+  return entries.length > 0 ? `uncommitted: ${shownPaths(entries)}` : null;
+}
+
+// The commit the tag points at on origin. An annotated tag has two lines there: the tag
+// object and, with ^{}, the commit it stands for.
+function tagOnOrigin(tag) {
+  const ref = `refs/tags/${tag}`;
+  const args = ["ls-remote", "--tags", "origin", ref, `${ref}^{}`];
+  let lines;
+  try {
+    lines = git(CLONE, args).split("\n").filter(Boolean).map((line) => line.split("\t"));
+  } catch (error) {
+    return { error: `git ls-remote origin failed: ${gitReason(error, args)}` };
+  }
+  const shaOf = (name) => lines.find(([, found]) => found === name)?.[0];
+  const commit = shaOf(`${ref}^{}`) ?? shaOf(ref);
+  return commit ? { commit } : { error: `tag ${tag} is not on origin` };
+}
+
+// The pull itself, under flow's state lock, so that no flow command runs half on old and
+// half on new files. The clone is read once more under the lock: the fetch before it may
+// have taken a while, and a branch switched meanwhile must not be moved.
+function pullTo(commit, base) {
+  let release;
+  try {
+    release = acquireLock(stateDir(), { command: "keeper: update", waitMs: UPDATE_LOCK_WAIT_MS });
+  } catch (error) {
+    return { error: firstLine(error.message) };
+  }
+  try {
+    const notQuiet = cloneNotQuiet(base);
+    if (notQuiet) return { error: notQuiet };
+    const head = () => git(CLONE, ["rev-parse", "HEAD"]).trim();
+    const from = head();
+    const args = ["merge", "-q", "--ff-only", commit];
+    try {
+      // RM_TIMEOUT_MS, not git's 30 s: a kill halfway would leave the live clone with
+      // half of the new files.
+      git(CLONE, args, { timeoutMs: RM_TIMEOUT_MS });
+    } catch (error) {
+      return { error: `merge refused: ${gitReason(error, args)}` };
+    }
+    const at = head();
+    return at === commit ? { from } : { error: `merge refused: HEAD is at ${short(at)}, not ${short(commit)}` };
+  } finally {
+    release();
+  }
+}
+
+// A new process of the updated clone: this one still runs the code from before the pull.
+// SIGKILL, because flow ignores SIGTERM.
+function finishInClone(tag) {
+  const result = spawnSync(process.execPath, [path.join(CLONE, "bin", "flow.mjs"), "update", "finish", tag], {
+    cwd: CLONE,
+    encoding: "utf8",
+    timeout: FINISH_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+  });
+  if (result.error) return { error: firstLine(result.error.message) };
+  if (result.status !== 0) return { error: firstLine(result.stderr) || `exit ${result.status ?? result.signal}` };
+  const done = readRequests().find((request) => request.tag === tag && request.status === "done");
+  return done ? { changed: done.tell.length } : { error: "flow update finish left the request open" };
+}
+
 // --- the run -----------------------------------------------------------------------
 
 let budgetLogged = false;
@@ -838,6 +1003,7 @@ function run() {
   followBranches(records);
 
   alertOrphans(DRY_RUN ? records : loadRecords());
+  updateClone();
 }
 
 // --- LaunchAgent -------------------------------------------------------------------

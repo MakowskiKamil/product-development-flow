@@ -104,6 +104,10 @@ flow refresh all
 
 Between the two, read the sections of [CHANGELOG.md](CHANGELOG.md) that are new since your last pull: each one says what else to do after pulling, e.g. a LaunchAgent to install again. `flow refresh all` rebuilds the cards of running sessions from the new briefs and prints the names whose card changed; send each of those a message that starts `Card updated:`, so that it reads its card again. There are no version numbers: `main` is the only supported state. To get an email for each release, choose Watch → Custom → Releases on the repo's GitHub page.
 
+**When you release from this Mac**, the [keeper](#keeper) can do both for you: after a release a project session made, it pulls the clone to the release commit and rebuilds the cards, and the session sends the messages. This is off by default; `flow update on` turns it on, `flow update off` turns it off again. It updates from the clone's own `origin` only, and only when a session asked for it: a clone you just use is never pulled for you. A release that changes the keeper stays yours: preview it ([Keeper](#keeper)), pull, and the keeper still rebuilds the cards once the session repeats its request.
+
+To go back to the commit from before an automatic pull, take the first id after `pulled` in the keeper's log line (`update <tag>: pulled <from>..<to>`), run `flow update off`, then `git reset --hard <from>` and `flow refresh all` in the clone.
+
 ## First session
 
 Each step says what success looks like and what usually goes wrong.
@@ -199,6 +203,10 @@ Then edit `~/.product-dev-flow/playbooks/<name>/config.json`: set `repo`, `linea
 | `flow set <slug> pr=<n> \| branch=<b> \| status=done` | Updates the session's record (one or more pairs) and rebuilds its card. Any other key or value is refused; an archived record no longer changes. |
 | `flow archive <slug>` | Sets the record to `archived`, runs `claude stop` on its job and unpins it; the keeper cleans up the worktree later. Running it again repeats stop and unpin. A failing `claude stop` exits 2 with the record archived; a job folder that no longer holds the session is neither stopped nor unpinned (exit 1); a held `pins.json.lock` leaves the pin and warns. The session's app session id (`cse_…`) goes into the record as `appSessionId`, and the last line on exit 0 says what is left to do in the Claude app ([Archiver](#archiver)). |
 | `flow archiver [<name>]` | Stores the name of your archiver session in the state dir's `config.json`, for every repo on this Mac; without a name, prints it, or `no archiver configured`. An empty name, or one with a newline or control character, is refused. To remove it, delete the `archiver` key from `config.json` by hand. |
+| `flow update on \| off` | Turns the keeper's [update after a release](#updating) on or off: the key `keeperUpdate` in the state dir's `config.json`. Off by default. |
+| `flow update request <P-id> --commit <sha> --tag <tag>` | Asks the keeper to pull the clone `flow` runs from to that release commit and to rebuild the cards. Refused when the update is off, the project's repo is another one, the commit or tag is malformed or unknown, the tag is requested for another commit, or the release changes the keeper. The same request again prints its status. |
+| `flow update status [<tag>]` | One line: pending, waiting with the reason, or done, then the names to tell `Card updated`. Without a tag: on or off, the open requests and the newest done one. |
+| `flow update finish <tag>` | The keeper's own, run from the updated clone: rebuilds every live card and closes the request. |
 | `flow load [<period>]` | Summarizes a period of the machine load log ([Load log](#load-log)); without a period, today. Periods: `today`, `yesterday`, `<n>d`, `YYYY-MM-DD`, `YYYY-MM`, `YYYY-MM-DD..YYYY-MM-DD`. |
 | `flow load sample \| plist \| install` | `sample` appends one line to this month's CSV file of the load log, `plist` prints the LaunchAgent that does so every minute, `install` prints the lines that install it. Nothing is installed for you. |
 | `flow dashboard [--port <n>] [--restart-on-update]` | Serves a page with the whole hierarchy and its statuses on this Mac, by default at `http://localhost:4680` ([Dashboard](#dashboard)). Runs until Ctrl-C. |
@@ -278,6 +286,13 @@ Each run (launchd, at login and every 300 s; log `~/Library/Logs/flow-keeper.log
   ```
 - **Branches left by cleanup**: a branch `origin/<baseBranch>` does not contain yet (the lane was archived before its PR merged) is logged as `branch … not merged into origin/<baseBranch>; left` and listed in the record's `branchesLeft` with its reason. Each later run fetches `origin/<baseBranch>` in the repo's main checkout (with `--no-write-fetch-head`, so a `git pull` running there is not disturbed; every keeper fetch uses it) and checks each listed branch: a branch now merged is deleted with `git branch -d`, a branch deleted by hand is dropped. A branch that waits (still not merged, or merged but refused by `git branch -d` because a worktree has it checked out or it has no upstream and the main checkout is behind) stays listed and is retried every run; its reason is logged only when it changes. While that fetch fails the lists wait; the failure is logged once (the record keeps it in `branchesFetchError`), and again only when its reason changes or the fetch works again. A PR closed without merging, or squash-merged, never becomes reachable, so its branch stays listed until you delete it by hand.
 - **Orphans**: an archived parent with open children is logged once as `ORPHAN <parent>: <children>`. No script can push to the phone, so the log and `flow tree` carry it.
+- **Update after a release**, only after `flow update on` and only when a session asked with `flow update request`: the last step of a run takes the oldest open request. It checks that the clone the keeper runs from is the request's repo, a main checkout, on the playbook's `baseBranch` and without changed tracked files; then it fetches `origin/<baseBranch>` and checks that the tag on `origin` points at the request's commit, that `origin/<baseBranch>` contains it, that the clone has no commits of its own, and that the pull changes no keeper file (`keeper/` or a `lib/` file the keeper loads). Holding the state lock, so that no `flow` command runs meanwhile, it runs `git merge --ff-only <commit>`; then the updated clone's own `flow update finish` rebuilds the cards. A check that fails is logged once, again only when its reason changes, and tried again every run; `flow update status` shows it too. It never goes to any other commit, never merges or rebases, never moves backwards, uses no remote but `origin` and touches no LaunchAgent. To drop a request that can never succeed, delete its `updates/<tag>.json` in the state dir by hand.
+
+  ```text
+  update rel-2026-12-30: waiting: on branch my-fix, not main
+  update rel-2026-12-30: pulled 02f7002..a1b2c3d; refreshed, 5 card(s) changed; flow update status rel-2026-12-30 lists them
+  update rel-2026-12-30: already at a1b2c3d; refreshed, 0 card(s) changed
+  ```
 - Sessions without a record (started by hand) get the keep-alive rules only; they are never cleaned.
 
 ```sh
@@ -424,7 +439,8 @@ On macOS, optional: from your clone, run `flow dashboard install` (add `--port <
 ```
 bin/flow.mjs            CLI entry: argument parsing, exit codes
 lib/                    state store and lock, ids and names, records, cards, playbooks, spawn,
-                        the load log, LaunchAgent helpers, the private-terms guard, Claude Code internals
+                        the load log, the update after a release (keeperUpdate.mjs), LaunchAgent helpers,
+                        the private-terms guard, Claude Code internals
                         (lib/claudeJobs.mjs is the only reader of ~/.claude)
 lib/dashboard/          flow dashboard: the snapshot (snapshot.mjs), the servers (server.mjs), the sign-in
                         (auth.mjs), the push to a hosted server (push.mjs), what they share (http.mjs)
@@ -451,7 +467,8 @@ initiatives/<I-id>/{initiative.json,notes.md}
 projects/<P-id>/{project.json,notes.md,plan.json}
 projects/H/{project.json,notes.md,plan.json}
 sessions/<slug>/{record.json,card.md}
-config.json                                     {defaultPlaybook, archiver}
+updates/<tag>.json                              an update after a release, and its result
+config.json                                     {defaultPlaybook, archiver, keeperUpdate}
 .lock                                           held while a command writes
 ```
 
